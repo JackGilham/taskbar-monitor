@@ -168,7 +168,7 @@ namespace TaskbarMonitor
             try
             {
                 monitorIdentities = MonitorIdentity.Capture();
-                return ReconcileTaskbars();
+                return ReconcileTaskbars(WindowList.GetTaskbarWindows());
             }
             finally
             {
@@ -176,44 +176,41 @@ namespace TaskbarMonitor
             }
         }
 
-        private bool ReconcileTaskbars()
+        private bool ReconcileTaskbars(List<WindowInformation> windows)
         {
             var everythingOK = true;
 
-            List<WindowInformation> windowListExtended = WindowList.GetAllWindowsExtendedInfo();
-            HashSet<IntPtr> currentTaskbars = new HashSet<IntPtr>(windowListExtended
-                .Where(window => window.Class == "Shell_TrayWnd" || window.Class == "Shell_SecondaryTrayWnd")
-                .Select(window => window.Handle));
+            WindowInformation tray = SelectPrimaryTray(windows, MainTaskbar);
+            // Keep an attached main control while only its notification area is being recreated.
+            IntPtr? primaryHandle = tray?.Parent.Handle;
+            if (tray == null && MainTaskbar != null && windows.Any(w => w.Class == WindowList.PrimaryTaskbarClass && w.Handle == MainTaskbar.TargetWnd))
+            {
+                primaryHandle = MainTaskbar.TargetWnd;
+            }
+            List<WindowInformation> secondaryTaskbars = windows.Where(w => w.Class == WindowList.SecondaryTaskbarClass).ToList();
+            HashSet<IntPtr> secondaryHandles = new HashSet<IntPtr>(secondaryTaskbars.Select(w => w.Handle));
             foreach (Taskbar taskbar in TaskbarList.ToArray())
             {
-                if (!currentTaskbars.Contains(taskbar.TargetWnd))
+                bool keep = taskbar.IsMainTaskbar ? taskbar.TargetWnd == primaryHandle : secondaryHandles.Contains(taskbar.TargetWnd);
+                if (!keep)
                 {
                     RemoveControl(taskbar);
                 }
             }
 
-            string taskbarClass = "Shell_TrayWnd";
-            string trayClass = "TrayNotifyWnd";
-
-            var taskbarArea = windowListExtended.Where(w => w.Class == taskbarClass).SingleOrDefault();
-            if (taskbarArea == null) return false;
-
-            var trayArea = taskbarArea.ChildWindows.Where(x => x.Class == trayClass).SingleOrDefault();
-            if (trayArea == null) return false;
-            
-            everythingOK &= AddControlToTaskbar(taskbarArea, trayArea, true);
-
-            if (BLL.WindowsInformation.IsWindows11())
+            if (tray == null)
             {
-                taskbarClass = "Shell_SecondaryTrayWnd";
-                trayClass = "Windows.UI.Composition.DesktopWindowContentBridge";
+                return false;
+            }
 
-                var taskbarsAreas = windowListExtended.Where(w => w.Class == taskbarClass).ToList();
+            everythingOK &= AddControlToTaskbar(tray.Parent, tray, true);
 
-                foreach (var tbArea in taskbarsAreas)
+            if (WindowsInformation.IsWindows11())
+            {
+                foreach (WindowInformation taskbar in secondaryTaskbars)
                 {
-                    var clockArea = !WindowsInformation.IsWindows11_22621() ? tbArea.ChildWindows.Where(x => x.Class == trayClass).LastOrDefault() : null;
-                    everythingOK &= AddControlToTaskbar(tbArea, clockArea, false);
+                    WindowInformation clock = WindowsInformation.IsWindows11_22621() ? null : taskbar.ChildWindows.LastOrDefault();
+                    everythingOK &= AddControlToTaskbar(taskbar, clock, false);
                 }
             }
 
@@ -222,6 +219,19 @@ namespace TaskbarMonitor
                HookEvents();
             }
             return everythingOK;
+        }
+
+        private static WindowInformation SelectPrimaryTray(IEnumerable<WindowInformation> windows, Taskbar current)
+        {
+            // Compare complete pairs first. During a shell rebuild the old taskbar can
+            // still be visible after its notification area has already been hidden.
+            return windows.Where(w => w.Class == WindowList.PrimaryTaskbarClass)
+                .SelectMany(w => w.ChildWindows)
+                .OrderByDescending(tray => WindowList.IsWindowVisible(tray.Handle))
+                .ThenByDescending(tray => WindowList.IsWindowVisible(tray.Parent.Handle))
+                .ThenByDescending(tray => tray.Parent.Handle == current?.TargetWnd)
+                .ThenByDescending(tray => tray.Handle == current?.TrayWnd)
+                .FirstOrDefault();
         }
 
         private MonitorOptions GetOptionsForTaskbar(Taskbar tb)

@@ -108,4 +108,75 @@ finally {
     $window.Dispose()
 }
 
+# Window handles belong to this test process. Visible fixtures are off-screen and cannot activate.
+$fixtureWindows = New-Object 'System.Collections.Generic.List[System.Windows.Forms.NativeWindow]'
+function FixtureWindow([string]$class, [TaskbarMonitor.BLL.WindowInformation]$parent, [bool]$visible) {
+    $params = New-Object System.Windows.Forms.CreateParams
+    $params.Style = [int]::MinValue # WS_POPUP
+    $params.ExStyle = 0x08000080 # WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+    $params.X = -30000
+    $params.Width = $params.Height = 1
+    if ($null -ne $parent) {
+        $params.Parent = $parent.Handle
+        $params.Style = 0x40000000 # WS_CHILD
+    }
+    if ($visible) { $params.Style = $params.Style -bor 0x10000000 } # WS_VISIBLE
+    $native = New-Object System.Windows.Forms.NativeWindow
+    $native.CreateHandle($params)
+    $fixtureWindows.Add($native)
+    $entry = New-Object TaskbarMonitor.BLL.WindowInformation
+    $entry.Handle = $native.Handle
+    $entry.Class = $class
+    $entry.Parent = $parent
+    if ($null -ne $parent) { $parent.ChildWindows.Add($entry) }
+    return $entry
+}
+
+$select = $managerType.GetMethod('SelectPrimaryTray', [Reflection.BindingFlags]'Static,NonPublic')
+$reconcile = $managerType.GetMethod('ReconcileTaskbars', $flags)
+$windows = [System.Collections.Generic.List[TaskbarMonitor.BLL.WindowInformation]]::new()
+$current = [TaskbarMonitor.Taskbar]::new($true)
+try {
+    $secondary = FixtureWindow 'Shell_SecondaryTrayWnd' $null $true
+    $null = FixtureWindow 'Windows.UI.Composition.DesktopWindowContentBridge' $secondary $true
+    $windows.Add($secondary)
+    $first = FixtureWindow 'Shell_TrayWnd' $null $true
+    $windows.Add($first)
+    $next = FixtureWindow 'Shell_TrayWnd' $null $true
+    $windows.Add($next)
+    Check 'startup waits when no primary has a notification area' ($null -eq $select.Invoke($null, @($windows, $null)))
+    $tray1 = FixtureWindow 'TrayNotifyWnd' $next $true
+    $tray2 = FixtureWindow 'TrayNotifyWnd' $next $true
+    Check 'startup skips incomplete primary and tolerates two notification areas' ($select.Invoke($null, @($windows, $null)) -eq $tray1)
+    $oldTray = FixtureWindow 'TrayNotifyWnd' $first $false
+    $current.TargetWnd = $first.Handle
+    $current.TrayWnd = $oldTray.Handle
+    Check 'visible replacement wins over current taskbar with hidden notification area' ($select.Invoke($null, @($windows, $current)) -eq $tray1)
+    $visibleOld = FixtureWindow 'TrayNotifyWnd' $first $true
+    $current.TargetWnd = $next.Handle
+    $current.TrayWnd = $tray2.Handle
+    Check 'reordered primary windows and trays retain the current pair' ($select.Invoke($null, @($windows, $current)) -eq $tray2)
+    $next.ChildWindows.Remove($tray2) | Out-Null
+    Check 'removed tray falls back within the same primary' ($select.Invoke($null, @($windows, $current)) -eq $tray1)
+    $windows.Remove($next) | Out-Null
+    Check 'disappeared primary falls back to remaining visible pair' ($select.Invoke($null, @($windows, $current)) -eq $visibleOld)
+    $first.ChildWindows.Remove($visibleOld) | Out-Null
+    Check 'a hidden tray is usable when it is the only pair' ($select.Invoke($null, @($windows, $current)) -eq $oldTray)
+
+    $first.ChildWindows.Clear()
+    $current.TargetWnd = $first.Handle
+    $current.TaskbarMonitorControl = New-Object TaskbarMonitor.SystemWatcherControl
+    $list.Add($current)
+    $managerType.GetField('MainTaskbar', $flags).SetValue($manager, $current)
+    Check 'reconciliation retries a missing tray while preserving its existing main control' (
+        -not $reconcile.Invoke($manager, @(,$windows)) -and $manager.MainControl -eq $current.TaskbarMonitorControl)
+    $windows.Remove($first) | Out-Null
+    Check 'removing the primary while waiting disposes its tracked control' (
+        -not $reconcile.Invoke($manager, @(,$windows)) -and $current.TaskbarMonitorControl.IsDisposed -and $null -eq $manager.MainControl)
+}
+finally {
+    if ($null -ne $current.TaskbarMonitorControl) { $current.TaskbarMonitorControl.Dispose() }
+    for ($i = $fixtureWindows.Count - 1; $i -ge 0; $i--) { $fixtureWindows[$i].DestroyHandle() }
+}
+
 "ALL $passed MONITOR CHECKS PASSED"

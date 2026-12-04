@@ -26,6 +26,55 @@ namespace TaskbarMonitor.BLL
     public static class WindowList
     {
 
+        internal const string PrimaryTaskbarClass = "Shell_TrayWnd";
+        internal const string SecondaryTaskbarClass = "Shell_SecondaryTrayWnd";
+
+        internal static List<WindowInformation> GetTaskbarWindows()
+        {
+            List<WindowInformation> taskbars = new List<WindowInformation>();
+            uint shellProcessId;
+            if (Win32Api.GetWindowThreadProcessId(GetShellWindow(), out shellProcessId) == 0)
+            {
+                return taskbars;
+            }
+
+            IntPtr desktop = GetDesktopWindow();
+            foreach (string taskbarClass in new[] { PrimaryTaskbarClass, SecondaryTaskbarClass })
+            {
+                foreach (WindowInformation taskbar in FindWindowsByClass(desktop, taskbarClass))
+                {
+                    uint processId;
+                    Win32Api.GetWindowThreadProcessId(taskbar.Handle, out processId);
+                    if (processId != shellProcessId)
+                    {
+                        continue;
+                    }
+
+                    string childClass = taskbarClass == PrimaryTaskbarClass
+                        ? "TrayNotifyWnd" : "Windows.UI.Composition.DesktopWindowContentBridge";
+                    foreach (WindowInformation child in FindWindowsByClass(taskbar.Handle, childClass))
+                    {
+                        child.Parent = taskbar;
+                        taskbar.ChildWindows.Add(child);
+                    }
+                    taskbars.Add(taskbar);
+                }
+            }
+            return taskbars;
+        }
+
+        private static IEnumerable<WindowInformation> FindWindowsByClass(IntPtr parent, string className)
+        {
+            // Z-order can change between calls while Explorer rebuilds its windows.
+            HashSet<IntPtr> seen = new HashSet<IntPtr>();
+            IntPtr handle = FindWindowEx(parent, IntPtr.Zero, className, null);
+            while (handle != IntPtr.Zero && seen.Add(handle))
+            {
+                yield return new WindowInformation { Handle = handle, Class = className };
+                handle = FindWindowEx(parent, handle, className, null);
+            }
+        }
+
         #region Call these to return window lists
 
         
@@ -124,6 +173,12 @@ namespace TaskbarMonitor.BLL
         /// <returns>The return value is a handle to the desktop window</returns>
         [DllImport("user32.dll", SetLastError = false)]
         private static extern IntPtr GetDesktopWindow();
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetShellWindow();
+
+        [DllImport("user32.dll")]
+        internal static extern bool IsWindowVisible(IntPtr window);
 
         /// <summary>
         /// Retrieves a handle to a window that has the specified relationship (Z-Order or owner) to 
