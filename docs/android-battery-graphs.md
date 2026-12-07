@@ -28,10 +28,14 @@ network and emulator ADB transports are ignored.
 | --- | --- | --- | --- |
 | USB debugging on and this PC authorized, any USB mode | Yes | Charging, Discharging, Not charging or Full | Yes |
 | USB debugging off, File transfer or Photo transfer | Yes | USB debug off | — |
-| USB debugging off, charging only | — | USB debug off | — |
 | USB debugging on, PC not yet authorized | In File or Photo transfer | Unauthorized | — |
 | Platform-Tools missing or ADB server unavailable | In File or Photo transfer | No ADB | — |
 | Listed by ADB, but battery reads fail or time out | In File or Photo transfer | ADB error | — |
+
+A phone in charging-only mode with USB debugging off exposes neither an ADB nor
+a WPD interface, so Windows offers nothing to identify it by and it is not
+shown. A graph that was already showing shows Reconnecting, then is removed
+after 10 seconds, losing its history.
 
 In Photo transfer mode, Android identifies itself to Windows as a camera. A phone
 that is first connected in Photo transfer mode with USB debugging off is
@@ -67,8 +71,9 @@ results cannot move to another phone after a server restart. Emulator, network
 and wireless transport names are never matched to a USB phone. On Windows, the
 server's device list does not say which transports are USB, so this relies on
 those names. Because ADB routes a read by serial alone, the USB devices are
-listed again after each read, and the result is used only if the same USB
-device still has that serial. One shell command per read returns the model,
+listed again once the reads end, and a result is used only if the same USB
+device still has that serial. A read that finishes after the 8-second deadline
+is never used. One shell command per read returns the model,
 `dumpsys battery`, `cmd battery get current_now` and
 `/sys/class/power_supply/battery/current_now`.
 

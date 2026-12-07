@@ -113,6 +113,11 @@ namespace TaskbarMonitor.Android
             public string Serial;
             public string InstanceId;
             public Task<ReadResult> Task;
+            /// <summary>
+            /// The successful result, captured once when the wait ends. Null if the read failed, was late,
+            /// or could not be confirmed. A read that finishes after capture is never applied.
+            /// </summary>
+            public ReadResult Outcome;
         }
 
         sealed class ReadResult
@@ -243,7 +248,7 @@ namespace TaskbarMonitor.Android
                 UpdateAdbStates(nowUtc);
                 List<ReadJob> jobs = StartJobs(VisibleEntries());
                 WaitForJobs(jobs);
-                DropUnconfirmedAdbResults(jobs);
+                ConfirmAdbResults(jobs);
                 ApplyResults(jobs, nowUtc);
             }
             ExpireReadings(nowUtc);
@@ -534,11 +539,14 @@ namespace TaskbarMonitor.Android
         /// <summary>
         /// ADB routes a read by serial alone. If the phone is replaced by another device with the same
         /// serial between discovery and the read, the result belongs to that device. A fresh scan after the
-        /// reads keeps an ADB result only if exactly the same USB device still has that serial.
+        /// wait keeps a captured ADB result only if exactly the same USB device still has that serial.
+        /// Otherwise, including when the scan fails, the read counts as failed: only the recent percentage
+        /// survives and the WPD fallback becomes eligible.
         /// </summary>
-        void DropUnconfirmedAdbResults(List<ReadJob> jobs)
+        void ConfirmAdbResults(List<ReadJob> jobs)
         {
-            if (!jobs.Any(j => j.Kind == JobKind.Adb && j.Task.Status == TaskStatus.RanToCompletion))
+            List<ReadJob> succeeded = jobs.Where(j => j.Kind == JobKind.Adb && j.Outcome != null).ToList();
+            if (succeeded.Count == 0)
             {
                 return;
             }
@@ -551,7 +559,14 @@ namespace TaskbarMonitor.Android
             {
                 Debug.WriteLine("USB phone discovery failed after reads: " + ex.Message);
             }
-            jobs.RemoveAll(job => job.Kind == JobKind.Adb && !IsSameAdbDevice(after, job));
+            foreach (ReadJob job in succeeded)
+            {
+                if (!IsSameAdbDevice(after, job))
+                {
+                    Debug.WriteLine("ADB result for " + job.Key + " dropped: its USB device could not be confirmed.");
+                    job.Outcome = null;
+                }
+            }
         }
 
         static bool IsSameAdbDevice(IList<UsbPhoneNode> nodes, ReadJob job)
@@ -587,6 +602,17 @@ namespace TaskbarMonitor.Android
             }
             // Jobs never fault (errors are returned), so WaitAll only reports whether all finished in time.
             Task.WaitAll(jobs.Select(j => (Task)j.Task).ToArray(), timings.ReadTimeout);
+            foreach (ReadJob job in jobs)
+            {
+                // Captured once: a read that finishes after this point is never applied or confirmed.
+                ReadResult result = job.Task.Status == TaskStatus.RanToCompletion ? job.Task.Result : null;
+                if (result != null && result.Error != null)
+                {
+                    Debug.WriteLine("Android read failed for " + job.Key + ": " + result.Error.Message);
+                    result = null;
+                }
+                job.Outcome = result;
+            }
         }
 
         void ApplyResults(List<ReadJob> jobs, DateTime nowUtc)
@@ -600,13 +626,7 @@ namespace TaskbarMonitor.Android
                 {
                     continue;
                 }
-                // Late results are never applied; a later cycle starts a fresh read.
-                ReadResult result = job.Task.Status == TaskStatus.RanToCompletion ? job.Task.Result : null;
-                if (result != null && result.Error != null)
-                {
-                    Debug.WriteLine("Android read failed for " + job.Key + ": " + result.Error.Message);
-                    result = null;
-                }
+                ReadResult result = job.Outcome;
                 bool sameSource = string.Equals(entry.SourceKey, job.SourceKey, StringComparison.OrdinalIgnoreCase);
 
                 switch (job.Kind)

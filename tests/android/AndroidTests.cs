@@ -19,10 +19,17 @@ namespace AndroidTests
         public List<UsbPhoneNode> Nodes = new List<UsbPhoneNode>();
         public int Calls;
         public bool Fail;
+        // Runs at the start of each scan with the running call count, for example to fail one scan.
+        public Action<int> OnScan;
 
         public IList<UsbPhoneNode> Scan()
         {
             Calls++;
+            Action<int> hook = OnScan;
+            if (hook != null)
+            {
+                hook(Calls);
+            }
             if (Fail)
             {
                 throw new InvalidOperationException("CM_Get_Device_Interface_List failed");
@@ -72,12 +79,46 @@ namespace AndroidTests
             {
                 Thread.Sleep(delay);
             }
+            ManualResetEvent gate;
+            if (Gates.TryGetValue(serial, out gate))
+            {
+                gate.WaitOne(5000);
+            }
             string output;
             if (!Outputs.TryGetValue(serial, out output))
             {
                 throw new IOException("device '" + serial + "' not found");
             }
+            lock (sync)
+            {
+                int count;
+                completed.TryGetValue(serial, out count);
+                completed[serial] = count + 1;
+            }
             return output;
+        }
+
+        // A read for a gated serial blocks until the test sets the gate.
+        public Dictionary<string, ManualResetEvent> Gates = new Dictionary<string, ManualResetEvent>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, int> completed = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+        public bool WaitForCompleted(string serial, int count)
+        {
+            Stopwatch watch = Stopwatch.StartNew();
+            while (watch.ElapsedMilliseconds < 3000)
+            {
+                lock (sync)
+                {
+                    int done;
+                    completed.TryGetValue(serial, out done);
+                    if (done >= count)
+                    {
+                        return true;
+                    }
+                }
+                Thread.Sleep(10);
+            }
+            return false;
         }
 
         public int Calls(string serial)
@@ -821,6 +862,53 @@ namespace AndroidTests
             };
             list = h.Cycle(5);
             Check("phone swapped during a read: the other device's reading is dropped", h.Adb.Calls("SHARED1") == 2 && list[0].Model == "Phone A" && list[0].Percent == 40f);
+
+            // A read that finishes after the wait has ended is never applied, even if it finishes before
+            // results are applied and so could bypass the identity confirmation.
+            h = new Harness();
+            h.Timings.ReadTimeout = TimeSpan.FromMilliseconds(300);
+            h.AdbPhone("ONTIME", "4EE7", -10, "On-time phone", 90, 3, -100000);
+            h.AdbPhone("LATE", "4EE7", -5, "Late phone", 55, 2, 100000);
+            ManualResetEvent lateGate = new ManualResetEvent(false);
+            h.Adb.Gates["LATE"] = lateGate;
+            int lateScanBase = h.Scanner.Calls;
+            Harness lateHarness = h;
+            h.Scanner.OnScan = count =>
+            {
+                // The confirmation scan, after the wait has ended: let the late read finish now.
+                if (count == lateScanBase + 2)
+                {
+                    lateGate.Set();
+                    lateHarness.Adb.WaitForCompleted("LATE", 1);
+                    Thread.Sleep(100);
+                }
+            };
+            list = h.Cycle(0);
+            h.Scanner.OnScan = null;
+            Check("read finishing after the wait: not applied", list.Count == 2 && list[0].Percent == 90f && !list[1].Percent.HasValue && list[1].StatusText == "ADB error");
+
+            // A failed confirmation scan counts as a failed ADB read, so stale status goes and WPD can step in.
+            h = new Harness();
+            UsbPhoneNode confirmNode = h.WpdPhone("CONFIRM", "4EE2", -5, "Pixel 7", 70, PortableDeviceInfo.TypePhone);
+            confirmNode.HasAdbInterface = true;
+            h.Adb.Transports.Add(new AdbTransport("CONFIRM", "device", "Pixel_7"));
+            h.Adb.Outputs["CONFIRM"] = Fixtures.Telemetry("Pixel 7", 64, 2, 900000);
+            list = h.Cycle(0);
+            Check("confirmed ADB read: full readings", list[0].Source == AndroidTelemetrySource.Adb && list[0].Percent == 64f && list[0].StatusText == "Charging");
+            int confirmBase = h.Scanner.Calls;
+            h.Scanner.OnScan = count =>
+            {
+                // Discovery scans succeed; every confirmation scan fails.
+                if ((count - confirmBase) % 2 == 0)
+                {
+                    throw new InvalidOperationException("CM_Get_Device_Interface_List failed");
+                }
+            };
+            list = h.Cycle(5);
+            Check("failed confirmation scan: treated as a failed read", list[0].StatusText == "ADB error" && !list[0].ChargeStatus.HasValue && !list[0].CurrentMilliamps.HasValue && list[0].Percent == 64f);
+            list = h.Cycle(5);
+            Check("failed confirmation scan: WPD fallback used meanwhile", list[0].Source == AndroidTelemetrySource.PortableDevice && list[0].Percent == 70f && list[0].StatusText == "ADB error");
+            h.Scanner.OnScan = null;
 
             // Discovery failures keep phones in place, but their readings still expire.
             h = new Harness();
