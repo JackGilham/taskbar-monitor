@@ -18,7 +18,7 @@ namespace TaskbarMonitor.Android
     /// <summary>Where the readings in a snapshot came from.</summary>
     public enum AndroidTelemetrySource
     {
-        /// <summary>No telemetry; the phone is known only from its USB identity.</summary>
+        /// <summary>No current source. A recent percentage may still be shown until it expires.</summary>
         None,
         /// <summary>Authorized USB ADB: percentage, charge status and net battery current.</summary>
         Adb,
@@ -182,10 +182,14 @@ namespace TaskbarMonitor.Android
             }
         }
 
+        /// <summary>Largest current magnitude the parser accepts, in mA.</summary>
+        static readonly string LargestRate = (AdbTelemetry.MaximumCurrentMicroamps / 1000).ToString(CultureInfo.InvariantCulture);
+
         /// <summary>The widest strings the graph must fit, used to size graphs without jitter.</summary>
         public static readonly string[] WidestTexts =
         {
-            "100%  −8888 mA",
+            "100%  −" + LargestRate + " mA",
+            "100%  +" + LargestRate + " mA",
             "USB debug off",
             "Not charging",
             "Unauthorized",

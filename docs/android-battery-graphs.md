@@ -66,11 +66,16 @@ port in `ANDROID_ADB_SERVER_PORT`. It selects each phone by its USB serial, so
 results cannot move to another phone after a server restart. Emulator, network
 and wireless transport names are never matched to a USB phone. On Windows, the
 server's device list does not say which transports are USB, so this relies on
-those names. One shell command per read returns the model, `dumpsys battery`,
-`cmd battery get current_now` and
-`/sys/class/power_supply/battery/current_now`. If those reads fail while the
-phone is in File or Photo transfer mode, the graph shows the WPD percentage
-meanwhile and ADB is still tried every poll.
+those names. Because ADB routes a read by serial alone, the USB devices are
+listed again after each read, and the result is used only if the same USB
+device still has that serial. One shell command per read returns the model,
+`dumpsys battery`, `cmd battery get current_now` and
+`/sys/class/power_supply/battery/current_now`.
+
+If an ADB read fails, the charging status and rate are withdrawn at once and
+the status line shows `ADB error`; the last percentage stays until it expires.
+In File or Photo transfer mode the graph then shows the WPD percentage, and ADB
+is still tried every poll.
 
 If a phone with an ADB interface is connected and nothing listens on the ADB
 port, the app runs `adb start-server` in the background, at most once a
@@ -116,7 +121,9 @@ There are no Settings dialog controls for this release. Edit
 - `AndroidGraphsEnabled`: `true` by default. `false` hides the graphs and stops
   polling.
 - `AdbPath`: empty by default. Set it to the full path of `adb.exe` to use that
-  copy only. It must be an absolute path to an existing file named `adb.exe`.
+  copy only. It must be a full path to an existing file named `adb.exe`,
+  starting with a drive letter and backslash (`C:\…`) or a UNC share.
+  Environment variables such as `%LOCALAPPDATA%` are expanded.
   When empty, the app looks in `%ANDROID_HOME%\platform-tools`,
   `%ANDROID_SDK_ROOT%\platform-tools`, `%LOCALAPPDATA%\Android\Sdk\platform-tools`
   and `PATH`, in that order. The path is used only to start a server that is

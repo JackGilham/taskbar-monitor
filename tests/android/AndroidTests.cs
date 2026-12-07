@@ -51,6 +51,9 @@ namespace AndroidTests
                 : new AdbDeviceList(AdbServerState.Listed, new List<AdbTransport>(current));
         }
 
+        // Runs at the start of Exec on the read's worker thread, for example to swap the USB devices.
+        public Action<string> OnExec;
+
         public string Exec(string serial, string command, TimeSpan timeout)
         {
             lock (sync)
@@ -58,6 +61,11 @@ namespace AndroidTests
                 int count;
                 ExecCalls.TryGetValue(serial, out count);
                 ExecCalls[serial] = count + 1;
+            }
+            Action<string> hook = OnExec;
+            if (hook != null)
+            {
+                hook(serial);
             }
             int delay;
             if (DelayMs.TryGetValue(serial, out delay))
@@ -684,6 +692,24 @@ namespace AndroidTests
             }
             Check("WPD type missing: left out after bounded retries", list.Count == 0 && h.Wpd.Calls[untypedPath] == 6);
 
+            // A phone rejected after failed WPD reads is checked again when it reconnects, even in the same mode.
+            h = new Harness();
+            UsbPhoneNode wpdFlaky = h.WpdPhone("WPDFLAKY", "4EE1", -5, "Pixel 7a", 45, PortableDeviceInfo.TypePhone);
+            string wpdFlakyPath = wpdFlaky.PortableDevicePaths[0];
+            PortableDeviceInfo wpdFlakyInfo = h.Wpd.Infos[wpdFlakyPath];
+            h.Wpd.Infos.Remove(wpdFlakyPath);
+            for (int i = 0; i < 7; i++)
+            {
+                list = h.Cycle(5);
+            }
+            Check("WPD reads failing: not shown", list.Count == 0 && h.Wpd.Calls[wpdFlakyPath] == 6);
+            h.Scanner.Nodes.Remove(wpdFlaky);
+            h.Cycle(2);
+            h.Scanner.Nodes.Add(wpdFlaky);
+            h.Wpd.Infos[wpdFlakyPath] = wpdFlakyInfo;
+            list = h.Cycle(2);
+            Check("same-mode reconnect: a phone rejected after failed reads is checked again", list.Count == 1 && list[0].Percent == 45f);
+
             // Photo transfer (PTP): Android reports the camera type.
             h = new Harness();
             h.WpdPhone("PTPPHONE", "4EE6", -5, "Pixel 7", 60, PortableDeviceInfo.TypeCamera);
@@ -764,15 +790,37 @@ namespace AndroidTests
             list = h.Cycle(5);
             Check("device list order: readings stay with their phones", list[0].Model == "Phone A" && list[0].Percent == 11f && list[1].Percent == 22f);
 
-            // A truncated reply (unplug mid-read) keeps the last good reading rather than a partial one.
+            // A truncated reply (unplug mid-read) keeps the last percentage rather than a partial one, but
+            // not a charge status or current the failed poll could not confirm.
             h.Adb.Outputs["AAA"] = Fixtures.Read("truncated.txt");
             list = h.Cycle(5);
-            Check("truncated reply: last complete reading kept", list[0].Percent == 11f);
+            Check("truncated reply: last percentage kept", list[0].Percent == 11f);
+            Check("failed ADB poll: status and current withdrawn, error shown", list[0].StatusText == "ADB error" && !list[0].ChargeStatus.HasValue && !list[0].CurrentMilliamps.HasValue && list[0].Source == AndroidTelemetrySource.None);
 
             // A device error during a read is contained.
             h.Adb.Outputs.Remove("BBB");
             list = h.Cycle(5);
             Check("read error: contained, graph kept", list.Count == 2 && list[1].Percent == 22f);
+
+            // A phone swapped during a read for another vendor's device with the same serial: ADB routes by
+            // serial, so the reply belongs to the new device and must not reach the old phone's graph.
+            h = new Harness();
+            UsbPhoneNode original = h.AdbPhone("SHARED1", "4EE7", -5, "Phone A", 40, 2, 500000);
+            h.Cycle(0);
+            h.Adb.Outputs["SHARED1"] = Fixtures.Telemetry("Phone Z", 99, 3, -100000);
+            Harness swapping = h;
+            h.Adb.OnExec = serial =>
+            {
+                UsbPhoneNode replacement = new UsbPhoneNode("USB\\VID_2717&PID_FF48\\SHARED1");
+                replacement.HasAdbInterface = true;
+                replacement.Description = "Phone Z";
+                replacement.ArrivalUtc = swapping.Now;
+                swapping.Scanner.Nodes.Remove(original);
+                swapping.Scanner.Nodes.Add(replacement);
+                swapping.Adb.OnExec = null;
+            };
+            list = h.Cycle(5);
+            Check("phone swapped during a read: the other device's reading is dropped", h.Adb.Calls("SHARED1") == 2 && list[0].Model == "Phone A" && list[0].Percent == 40f);
 
             // Discovery failures keep phones in place, but their readings still expire.
             h = new Harness();
@@ -894,7 +942,8 @@ namespace AndroidTests
                 }
                 AndroidDeviceSnapshot[] cases =
                 {
-                    new AndroidDeviceSnapshot("a", "Galaxy Z Fold6 Special Edition", AndroidTelemetrySource.Adb, AdbLinkState.Online, 100f, AndroidChargeStatus.Full, -8888, false, false, history),
+                    new AndroidDeviceSnapshot("a", "Galaxy Z Fold6 Special Edition", AndroidTelemetrySource.Adb, AdbLinkState.Online, 100f, AndroidChargeStatus.Full, -20000, false, false, history),
+                    new AndroidDeviceSnapshot("d", "Pixel", AndroidTelemetrySource.Adb, AdbLinkState.Online, 100f, AndroidChargeStatus.NotCharging, 20000, false, false, history),
                     new AndroidDeviceSnapshot("b", "Pixel", AndroidTelemetrySource.None, AdbLinkState.Offline, null, null, null, false, false, null),
                     new AndroidDeviceSnapshot("c", "Pixel", AndroidTelemetrySource.PortableDevice, AdbLinkState.NoInterface, 5f, null, null, false, false, new float?[] { 5f })
                 };
@@ -1000,6 +1049,21 @@ namespace AndroidTests
                 string fakeAdb = Path.Combine(temp, "adb.exe");
                 File.WriteAllText(fakeAdb, "");
                 Check("adb path: configured adb.exe is used", string.Equals(AdbExecutableStarter.Resolve(fakeAdb), fakeAdb, StringComparison.OrdinalIgnoreCase));
+
+                // Paths that depend on the current directory or drive are rejected even when the file exists.
+                string previous = Environment.CurrentDirectory;
+                try
+                {
+                    Environment.CurrentDirectory = temp;
+                    string drive = temp.Substring(0, 2);
+                    Check("adb path: a drive-relative path is rejected", File.Exists(drive + "adb.exe") && AdbExecutableStarter.Resolve(drive + "adb.exe") == null);
+                    string rootRelative = temp.Substring(2) + "\\adb.exe";
+                    Check("adb path: a path relative to the current drive's root is rejected", File.Exists(rootRelative) && AdbExecutableStarter.Resolve(rootRelative) == null);
+                }
+                finally
+                {
+                    Environment.CurrentDirectory = previous;
+                }
             }
             finally
             {

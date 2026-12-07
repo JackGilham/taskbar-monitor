@@ -380,7 +380,7 @@ namespace TaskbarMonitor.Android
             foreach (string directory in pathVariable.Split(Path.PathSeparator))
             {
                 string trimmed = directory.Trim().Trim('"');
-                if (trimmed.Length > 0 && Path.IsPathRooted(trimmed))
+                if (IsFullyQualified(trimmed))
                 {
                     candidates.Add(Path.Combine(trimmed, "adb.exe"));
                 }
@@ -397,7 +397,7 @@ namespace TaskbarMonitor.Android
 
         static void AddSdk(List<string> candidates, string sdkRoot)
         {
-            if (!string.IsNullOrWhiteSpace(sdkRoot) && Path.IsPathRooted(sdkRoot.Trim()))
+            if (sdkRoot != null && IsFullyQualified(sdkRoot.Trim()))
             {
                 candidates.Add(Path.Combine(sdkRoot.Trim(), "platform-tools", "adb.exe"));
             }
@@ -407,7 +407,7 @@ namespace TaskbarMonitor.Android
         {
             try
             {
-                return Path.IsPathRooted(path)
+                return IsFullyQualified(path)
                     && string.Equals(Path.GetFileName(path), "adb.exe", StringComparison.OrdinalIgnoreCase)
                     && File.Exists(path);
             }
@@ -415,6 +415,23 @@ namespace TaskbarMonitor.Android
             {
                 return false;
             }
+        }
+
+        /// <summary>
+        /// A drive path with a root (<c>C:\…</c>) or a UNC path. Path.IsPathRooted also accepts
+        /// <c>C:adb.exe</c> and <c>\tools\adb.exe</c>, which depend on the current directory or drive.
+        /// </summary>
+        internal static bool IsFullyQualified(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+            {
+                return false;
+            }
+            if (path.Length >= 3 && char.IsLetter(path[0]) && path[1] == ':' && (path[2] == '\\' || path[2] == '/'))
+            {
+                return true;
+            }
+            return path.Length >= 3 && (path[0] == '\\' || path[0] == '/') && (path[1] == '\\' || path[1] == '/');
         }
     }
 }

@@ -68,7 +68,7 @@ namespace TaskbarMonitor.Android
         const string SectionEnd = "@TM-END";
 
         /// <summary>Largest plausible phone battery current, in microamps (20 A).</summary>
-        const long MaximumCurrentMicroamps = 20000000;
+        internal const long MaximumCurrentMicroamps = 20000000;
 
         /// <summary>
         /// One read-only shell command per poll. The sections are separated by marker lines so a

@@ -109,6 +109,9 @@ namespace TaskbarMonitor.Android
             public string Key;
             /// <summary>The phone's <see cref="PhoneEntry.SourceKey"/> when the read started.</summary>
             public string SourceKey;
+            /// <summary>For ADB reads: the USB serial used to route the read and the USB device it was meant for.</summary>
+            public string Serial;
+            public string InstanceId;
             public Task<ReadResult> Task;
         }
 
@@ -240,6 +243,7 @@ namespace TaskbarMonitor.Android
                 UpdateAdbStates(nowUtc);
                 List<ReadJob> jobs = StartJobs(VisibleEntries());
                 WaitForJobs(jobs);
+                DropUnconfirmedAdbResults(jobs);
                 ApplyResults(jobs, nowUtc);
             }
             ExpireReadings(nowUtc);
@@ -302,11 +306,11 @@ namespace TaskbarMonitor.Android
                     };
                     entries.Add(pair.Key, entry);
                 }
-                if (entry.Classification == PhoneClass.NotPhone
-                    && entry.Node != null
-                    && !string.Equals(entry.Node.InstanceId, node.InstanceId, StringComparison.OrdinalIgnoreCase))
+                bool usbChanged = entry.Node != null && !string.Equals(entry.Node.InstanceId, node.InstanceId, StringComparison.OrdinalIgnoreCase);
+                if (entry.Classification != PhoneClass.Phone && (usbChanged || entry.MissingSinceUtc.HasValue))
                 {
-                    // A USB mode change, for example from Photo to File transfer, can reveal a phone.
+                    // A reconnect or a USB mode change (for example Photo to File transfer) can reveal a
+                    // phone that earlier reads rejected, so it is checked again with a fresh budget.
                     entry.Classification = PhoneClass.Unknown;
                     entry.ClassifyAttempts = 0;
                 }
@@ -524,7 +528,44 @@ namespace TaskbarMonitor.Android
                     }
                 }
             });
-            jobs.Add(new ReadJob { Kind = kind, Key = entry.Key, SourceKey = sourceKey, Task = task });
+            jobs.Add(new ReadJob { Kind = kind, Key = entry.Key, SourceKey = sourceKey, Serial = serial, InstanceId = entry.Node.InstanceId, Task = task });
+        }
+
+        /// <summary>
+        /// ADB routes a read by serial alone. If the phone is replaced by another device with the same
+        /// serial between discovery and the read, the result belongs to that device. A fresh scan after the
+        /// reads keeps an ADB result only if exactly the same USB device still has that serial.
+        /// </summary>
+        void DropUnconfirmedAdbResults(List<ReadJob> jobs)
+        {
+            if (!jobs.Any(j => j.Kind == JobKind.Adb && j.Task.Status == TaskStatus.RanToCompletion))
+            {
+                return;
+            }
+            IList<UsbPhoneNode> after = null;
+            try
+            {
+                after = scanner.Scan();
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine("USB phone discovery failed after reads: " + ex.Message);
+            }
+            jobs.RemoveAll(job => job.Kind == JobKind.Adb && !IsSameAdbDevice(after, job));
+        }
+
+        static bool IsSameAdbDevice(IList<UsbPhoneNode> nodes, ReadJob job)
+        {
+            if (nodes == null)
+            {
+                return false;
+            }
+            List<UsbPhoneNode> sameSerial = nodes
+                .Where(n => string.Equals(n.Serial, job.Serial, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            return sameSerial.Count == 1
+                && sameSerial[0].HasAdbInterface
+                && string.Equals(sameSerial[0].InstanceId, job.InstanceId, StringComparison.OrdinalIgnoreCase);
         }
 
         AdbBatteryReading ReadAdb(string serial)
@@ -581,6 +622,15 @@ namespace TaskbarMonitor.Android
                         {
                             ApplyAdbReading(entry, result.Adb, nowUtc);
                             fullReadings.Add(entry.Key);
+                        }
+                        else if (entry.ReadingKind == AndroidTelemetrySource.Adb)
+                        {
+                            // Keep the last percentage until it expires, but not a status or current that
+                            // this poll could not confirm. The graph then reports the ADB error.
+                            entry.ChargeStatus = null;
+                            entry.CurrentMilliamps = null;
+                            entry.Simulated = false;
+                            entry.ReadingKind = AndroidTelemetrySource.None;
                         }
                         break;
 
