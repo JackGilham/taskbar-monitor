@@ -72,7 +72,8 @@ with the same vendor ID and serial: both show as a new arrival of that USB
 identity. The graph keeps its position, but its history, model and readings
 are kept only if ADB shows that it is the same phone. The first ADB reading
 after the arrival must report the same Android boot ID as the readings before
-it; the graph shows Reconnecting until then, and nothing else is applied. A
+it. Until then the graph shows Reconnecting without the earlier history or
+model, and nothing else is applied. A matching boot ID shows them again. A
 different boot ID means another device, which gets a fresh graph in its own
 arrival position. If no ADB reading confirms the phone within 15 seconds, or
 the phone was never read over ADB, the graph keeps its position and starts a

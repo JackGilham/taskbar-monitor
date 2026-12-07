@@ -934,7 +934,11 @@ namespace TaskbarMonitor.Android
             foreach (PhoneEntry entry in visible)
             {
                 AndroidTelemetrySource source = entry.ReadingUtc.HasValue ? entry.ReadingKind : AndroidTelemetrySource.None;
-                string model = entry.TelemetryModel ?? entry.Node.Description;
+                // Until a new arrival is shown to be the same phone, what was recorded for the earlier connection
+                // stays hidden; it is shown again if the boot ID matches.
+                bool checking = entry.ArrivalCheckSinceUtc.HasValue;
+                string model = checking ? entry.Node.Description : entry.TelemetryModel ?? entry.Node.Description;
+                IList<float?> history = checking ? new List<float?>() : entry.History;
                 result.Add(new AndroidDeviceSnapshot(
                     entry.Key,
                     model,
@@ -944,8 +948,8 @@ namespace TaskbarMonitor.Android
                     entry.ChargeStatus,
                     entry.CurrentMilliamps,
                     entry.Simulated,
-                    entry.MissingSinceUtc.HasValue || entry.ArrivalCheckSinceUtc.HasValue,
-                    entry.History));
+                    entry.MissingSinceUtc.HasValue || checking,
+                    history));
             }
             return result;
         }

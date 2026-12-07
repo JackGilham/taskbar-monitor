@@ -699,7 +699,7 @@ namespace AndroidTests
             h.Scanner.Nodes.Add(fileTransfer);
             h.Adb.Outputs["MODES"] = Fixtures.Telemetry("Pixel 7", 31, 2, 500000);
             list = h.Cycle(2);
-            Check("mode change with ADB: reconnecting until ADB confirms the phone", Keys(list) == "Pixel 7,Phone L" && list[0].Reconnecting && !list[0].Percent.HasValue);
+            Check("mode change with ADB: reconnecting, with the history hidden, until ADB confirms the phone", Keys(list) == "Pixel 7,Phone L" && list[0].Reconnecting && !list[0].Percent.HasValue && list[0].History.Count == 0);
             h.Adb.Transports.Add(new AdbTransport("MODES", "device", "Pixel_7"));
             list = h.Cycle(2);
             Check("mode change with ADB: the same boot ID keeps the place and the history", Keys(list) == "Pixel 7,Phone L" && !list[0].Reconnecting && list[0].Percent == 31f && list[0].History.First() == 30f && list[0].History.Last() == 31f);
@@ -998,6 +998,20 @@ namespace AndroidTests
                 string variant = seenMissing ? "within the grace period" : "between scans";
                 Check("replaced " + variant + ": a fresh graph in its own position", Keys(list) == "Phone M,Phone B" && list[1].Percent == 80f && !list[1].History.Any(v => v == 30f));
             }
+
+            // A replacement without USB debugging cannot answer the check. Meanwhile, the earlier phone's model
+            // and history are not shown; after the timeout, the replacement gets a fresh graph.
+            h = new Harness();
+            h.Timings.HistoryInterval = TimeSpan.FromSeconds(1);
+            h.AdbPhone("NODEBUG", "4EE7", -10, "Phone A", 30, 2, 500000);
+            h.Cycle(0);
+            h.Cycle(2);
+            h.Unplug("NODEBUG");
+            h.WpdPhone("NODEBUG", "4EE1", 0, "Phone B", 80, PortableDeviceInfo.TypePhone);
+            list = h.Cycle(2);
+            Check("replacement awaiting confirmation: the earlier phone's model and history are not shown", list.Count == 1 && list[0].Reconnecting && list[0].Model == "Phone B" && list[0].History.Count == 0 && !list[0].Percent.HasValue);
+            list = h.Cycle(15);
+            Check("replacement unconfirmed: a fresh graph with its own readings", list.Count == 1 && list[0].Model == "Phone B" && list[0].Percent == 80f && !list[0].History.Any(v => v == 30f));
 
             // A reading with another boot ID on the same connection is another device's data, too.
             h = new Harness();
