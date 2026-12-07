@@ -31,14 +31,21 @@ network and emulator ADB transports are ignored.
 | USB debugging off, charging only | — | USB debug off | — |
 | USB debugging on, PC not yet authorized | In File or Photo transfer | Unauthorized | — |
 | Platform-Tools missing or ADB server unavailable | In File or Photo transfer | No ADB | — |
+| Listed by ADB, but battery reads fail or time out | In File or Photo transfer | ADB error | — |
+
+In Photo transfer mode, Android identifies itself to Windows as a camera. A phone
+that is first connected in Photo transfer mode with USB debugging off is
+therefore not shown. It is shown if it was identified as a phone earlier in the
+session, or once it is switched to File transfer.
 
 Other status lines:
 
 - **Reconnecting**: the phone left USB within the last 10 seconds, typically
   while it re-enumerates after a USB mode change. It keeps its position.
 - **ADB offline**: the ADB server lists the phone as offline.
-- **Ambiguous ID**: another connected device reports the same USB serial, so ADB
-  readings cannot be attributed safely.
+- **Ambiguous ID**: another connected device reports the same USB serial, or the
+  serial is spelled like an emulator or network ADB transport, so ADB readings
+  cannot be attributed safely.
 - **Simulated**: `dumpsys battery set` or `unplug` is in effect on the phone, so
   the charging status and percentage are withheld.
 - **No data**: the phone is known, but no reading has arrived yet.
@@ -51,16 +58,24 @@ USB device node. A phone's identity is its USB vendor ID and serial, which stay
 the same when a USB mode change alters the product ID. Connection order comes
 from Windows' `DEVPKEY_Device_LastArrivalDate`, so phones connected before the
 app starts are ordered too. A phone that is disconnected for more than 10 seconds
-loses its graph and returns as the newest when reconnected.
+loses its graph and returns as the newest when reconnected. If discovery itself
+fails, the known phones keep their positions and their readings expire as usual.
 
 **ADB.** The app talks to the local ADB server on `127.0.0.1:5037`, or the
 port in `ANDROID_ADB_SERVER_PORT`. It selects each phone by its USB serial, so
-results cannot move to another phone after a server restart. One shell command
-per read returns the model, `dumpsys battery`, `cmd battery get current_now`
-and `/sys/class/power_supply/battery/current_now`. If a phone with an ADB
-interface is connected and no server is running, the app runs
-`adb start-server`, at most once a minute. It never stops or restarts a running
-server.
+results cannot move to another phone after a server restart. Emulator, network
+and wireless transport names are never matched to a USB phone. On Windows, the
+server's device list does not say which transports are USB, so this relies on
+those names. One shell command per read returns the model, `dumpsys battery`,
+`cmd battery get current_now` and
+`/sys/class/power_supply/battery/current_now`. If those reads fail while the
+phone is in File or Photo transfer mode, the graph shows the WPD percentage
+meanwhile and ADB is still tried every poll.
+
+If a phone with an ADB interface is connected and nothing listens on the ADB
+port, the app runs `adb start-server` in the background, at most once a
+minute. A server that listens but does not answer is left alone. The app never
+stops or restarts a running server.
 
 **Charge rate.** The `cmd battery` value is preferred because Android reports it
 in a fixed unit and sign. It is the value Android's battery service last
@@ -71,7 +86,9 @@ invalid. Values above 20 A are rejected.
 **WPD.** In File transfer and Photo transfer modes, the app reads the model,
 battery level and device type from the phone's WPD device object, opened
 read-only. A device seen only through WPD must report a generic, phone or PIM
-device type, so cameras and media players do not take a slot. The WPD power
+device type, so cameras and media players do not take a slot. A device that
+reports no type is read up to six times, then left out until its USB mode
+changes or it is reconnected. The WPD power
 source property is not used: Android's MTP responder does not supply it, and a
 Pixel 7 reports battery power while charging from the same USB port.
 
@@ -136,9 +153,11 @@ cover battery dump parsing (charging, discharging, not charging, full,
 simulated, missing or malformed fields, unsupported current, truncated output),
 device list parsing including emulator, network and unauthorized transports,
 ordering with six phones, promotion and replugging, mode changes between full
-and basic readings, authorization delay, missing ADB and server start backoff,
-blocked and late reads, server restarts, serial conflicts, history and expiry,
-graph sizing at 96 and 144 DPI, and settings.
+and basic readings, File and Photo transfer classification, authorization
+delay, missing or unresponsive ADB and server start backoff, failing ADB reads,
+blocked and late reads, serial conflicts, discovery failures, history and
+expiry, graph sizing at 96 and 144 DPI, and settings. A loopback fake of the
+ADB server checks the client's protocol handling, including a server restart.
 
 On 7 December 2026, the checks passed alongside the strict Release build and the
 existing temperature and monitor-selection checks. A Pixel 7 on Android 17 was
@@ -149,7 +168,8 @@ then checked live through the real discovery, ADB and WPD code:
 - Switching to File transfer, then Photo transfer, then back to charging only:
   one graph throughout, with continuous history. With ADB withheld, WPD supplied
   the percentage in both transfer modes while the phone was locked, and the
-  graph fell back to identity only in charging-only mode.
+  graph fell back to identity only in charging-only mode. The phone reported
+  the WPD phone type in File transfer and the camera type in Photo transfer.
 
 Not yet checked live: USB debugging turned off on the phone, the authorization
 prompt, a discharging phone, more than one phone, an Explorer restart and the

@@ -153,6 +153,9 @@ namespace TaskbarMonitor.Android
                         return "USB debug off";
                     case AdbLinkState.Ambiguous:
                         return "Ambiguous ID";
+                    case AdbLinkState.Online:
+                        // Listed by ADB, but the last read failed or timed out.
+                        return "ADB error";
                 }
                 return Source == AndroidTelemetrySource.None ? "No data" : Unavailable;
             }

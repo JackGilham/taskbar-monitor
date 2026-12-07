@@ -149,22 +149,41 @@ namespace TaskbarMonitor.Android
             }
         }
 
-        /// <summary>Shortens text with an ellipsis until it fits the plot width.</summary>
+        /// <summary>Longest model text measured; anything longer could never fit a graph.</summary>
+        const int MaximumFitLength = 64;
+
+        /// <summary>
+        /// Shortens text with an ellipsis to fit the plot width. A binary search keeps the number of
+        /// measurements logarithmic, since this runs on every paint.
+        /// </summary>
         public static string Fit(Graphics graphics, string text, Font font, int width)
         {
-            if (string.IsNullOrEmpty(text) || graphics.MeasureString(text, font).Width <= width)
+            if (string.IsNullOrEmpty(text))
             {
-                return text ?? "";
+                return "";
             }
-            for (int length = text.Length - 1; length > 0; length--)
+            if (text.Length <= MaximumFitLength && graphics.MeasureString(text, font).Width <= width)
             {
+                return text;
+            }
+            string best = "…";
+            int low = 1;
+            int high = Math.Min(text.Length - 1, MaximumFitLength);
+            while (low <= high)
+            {
+                int length = (low + high) / 2;
                 string candidate = text.Substring(0, length).TrimEnd() + "…";
                 if (graphics.MeasureString(candidate, font).Width <= width)
                 {
-                    return candidate;
+                    best = candidate;
+                    low = length + 1;
+                }
+                else
+                {
+                    high = length - 1;
                 }
             }
-            return "…";
+            return best;
         }
 
         static float Clamp(float percent)

@@ -18,6 +18,20 @@ namespace TaskbarMonitor.Android
         /// <summary>ADB connection state, for example <c>device</c>, <c>unauthorized</c> or <c>offline</c>.</summary>
         public string State { get; }
         public string Model { get; }
+
+        /// <summary>
+        /// Whether a transport name belongs to an emulator (<c>emulator-5554</c>), a network connection
+        /// (<c>host:port</c>) or wireless debugging (<c>adb-…._adb-tls-connect._tcp</c>). These can never
+        /// stand for a USB phone, even if a USB serial has the same text. On Windows, <c>devices-l</c>
+        /// carries no <c>usb:</c> field to confirm a USB transport directly.
+        /// </summary>
+        public static bool IsNonUsbName(string serial)
+        {
+            return string.IsNullOrEmpty(serial)
+                || serial.StartsWith("emulator-", StringComparison.OrdinalIgnoreCase)
+                || serial.IndexOf(':') >= 0
+                || serial.IndexOf("._adb", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
     }
 
     /// <summary>Battery readings parsed from one ADB telemetry command.</summary>
@@ -155,15 +169,12 @@ namespace TaskbarMonitor.Android
         /// </summary>
         internal static long? SelectCurrent(long? commandCurrent, long? sysfsCurrent, bool simulated)
         {
-            if (commandCurrent.HasValue && commandCurrent.Value == int.MinValue)
+            // int.MinValue is the health HAL's "unsupported" marker; it is also outside the plausible range.
+            if (!IsPlausibleCurrent(commandCurrent))
             {
                 commandCurrent = null;
             }
-            if (commandCurrent.HasValue && Math.Abs(commandCurrent.Value) > MaximumCurrentMicroamps)
-            {
-                commandCurrent = null;
-            }
-            if (sysfsCurrent.HasValue && Math.Abs(sysfsCurrent.Value) > MaximumCurrentMicroamps)
+            if (!IsPlausibleCurrent(sysfsCurrent))
             {
                 sysfsCurrent = null;
             }
@@ -181,6 +192,12 @@ namespace TaskbarMonitor.Android
                 return sysfsCurrent;
             }
             return commandCurrent;
+        }
+
+        /// <summary>Range check without Math.Abs, which throws for long.MinValue.</summary>
+        static bool IsPlausibleCurrent(long? microamps)
+        {
+            return microamps.HasValue && microamps.Value >= -MaximumCurrentMicroamps && microamps.Value <= MaximumCurrentMicroamps;
         }
 
         static bool ParseBatteryDump(List<string> lines, AdbBatteryReading reading)

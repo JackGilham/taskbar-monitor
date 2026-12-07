@@ -42,6 +42,8 @@ namespace TaskbarMonitor.Android
         const string NoSource = "none";
         const string AdbPrefix = "adb:";
         const string PortableDevicePrefix = "wpd:";
+        /// <summary>WPD reads allowed to establish a device type before the device is treated as not a phone.</summary>
+        const int MaximumClassifyAttempts = 6;
 
         enum PhoneClass
         {
@@ -69,12 +71,19 @@ namespace TaskbarMonitor.Android
             public bool SerialConflict;
             public DateTime? MissingSinceUtc;
             public PhoneClass Classification;
+            /// <summary>WPD classification reads that gave no device type since the last USB change.</summary>
+            public int ClassifyAttempts;
             public string TelemetryModel;
             public string AdbListModel;
             public AdbLinkState AdbState;
             public string AdbSerial;
+            /// <summary>The last ADB read failed or did not finish in time.</summary>
+            public bool AdbFailing;
 
-            public string ReadingSource = NoSource;
+            /// <summary>The phone's current route, <c>adb:serial</c>, <c>wpd:path</c> or none. A change clears the readings.</summary>
+            public string SourceKey = NoSource;
+            /// <summary>The reader that produced the current readings.</summary>
+            public AndroidTelemetrySource ReadingKind;
             public DateTime? ReadingUtc;
             public float? Percent;
             public AndroidChargeStatus? ChargeStatus;
@@ -85,6 +94,7 @@ namespace TaskbarMonitor.Android
 
             public void ClearReadings()
             {
+                ReadingKind = AndroidTelemetrySource.None;
                 ReadingUtc = null;
                 Percent = null;
                 ChargeStatus = null;
@@ -97,7 +107,8 @@ namespace TaskbarMonitor.Android
         {
             public JobKind Kind;
             public string Key;
-            public string Descriptor;
+            /// <summary>The phone's <see cref="PhoneEntry.SourceKey"/> when the read started.</summary>
+            public string SourceKey;
             public Task<ReadResult> Task;
         }
 
@@ -116,11 +127,14 @@ namespace TaskbarMonitor.Android
         readonly AndroidCollectorTimings timings;
 
         readonly Dictionary<string, PhoneEntry> entries = new Dictionary<string, PhoneEntry>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Physical keys identified as phones this session, so a phone replugged in Photo transfer mode is still shown.</summary>
+        readonly HashSet<string> knownPhones = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         readonly HashSet<string> busyDescriptors = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         readonly object busyLock = new object();
         readonly ManualResetEvent stopSignal = new ManualResetEvent(false);
         long nextOrdinal;
         DateTime nextServerStartUtc = DateTime.MinValue;
+        Task serverStart;
         Thread worker;
         bool disposed;
         volatile IReadOnlyList<AndroidDeviceSnapshot> snapshots = new ReadOnlyCollection<AndroidDeviceSnapshot>(new List<AndroidDeviceSnapshot>());
@@ -210,13 +224,24 @@ namespace TaskbarMonitor.Android
                 return;
             }
 
-            ApplyScan(scanner.Scan(), nowUtc);
-            UpdateAdbStates(nowUtc);
-
-            List<PhoneEntry> visible = VisibleEntries();
-            List<ReadJob> jobs = StartJobs(visible);
-            WaitForJobs(jobs);
-            ApplyResults(jobs, nowUtc);
+            IList<UsbPhoneNode> nodes = null;
+            try
+            {
+                nodes = scanner.Scan();
+            }
+            catch (Exception ex)
+            {
+                // Keep the known phones in place; their readings still expire below.
+                Debug.WriteLine("USB phone discovery failed: " + ex.Message);
+            }
+            if (nodes != null)
+            {
+                ApplyScan(nodes, nowUtc);
+                UpdateAdbStates(nowUtc);
+                List<ReadJob> jobs = StartJobs(VisibleEntries());
+                WaitForJobs(jobs);
+                ApplyResults(jobs, nowUtc);
+            }
             ExpireReadings(nowUtc);
             SampleHistory(nowUtc);
             Publish(BuildSnapshots(VisibleEntries()));
@@ -258,16 +283,32 @@ namespace TaskbarMonitor.Android
                     .ThenBy(n => n.InstanceId, StringComparer.OrdinalIgnoreCase)
                     .First();
                 PhoneEntry entry;
-                if (!entries.TryGetValue(pair.Key, out entry))
+                if (entries.TryGetValue(pair.Key, out entry)
+                    && entry.MissingSinceUtc.HasValue
+                    && nowUtc - entry.MissingSinceUtc.Value >= timings.ReconnectGrace)
+                {
+                    // Gone for longer than the grace period: a new connection, even if no scan saw the gap end.
+                    entries.Remove(pair.Key);
+                    entry = null;
+                }
+                if (entry == null)
                 {
                     entry = new PhoneEntry
                     {
                         Key = pair.Key,
                         ArrivalUtc = pair.Value.Min(n => n.ArrivalUtc ?? nowUtc),
                         Ordinal = ++nextOrdinal,
-                        Classification = PhoneClass.Unknown
+                        Classification = knownPhones.Contains(pair.Key) ? PhoneClass.Phone : PhoneClass.Unknown
                     };
                     entries.Add(pair.Key, entry);
+                }
+                if (entry.Classification == PhoneClass.NotPhone
+                    && entry.Node != null
+                    && !string.Equals(entry.Node.InstanceId, node.InstanceId, StringComparison.OrdinalIgnoreCase))
+                {
+                    // A USB mode change, for example from Photo to File transfer, can reveal a phone.
+                    entry.Classification = PhoneClass.Unknown;
+                    entry.ClassifyAttempts = 0;
                 }
                 entry.Node = node;
                 entry.MergedDuplicate = pair.Value.Count > 1;
@@ -276,7 +317,7 @@ namespace TaskbarMonitor.Android
                 if (pair.Value.Any(n => n.HasAdbInterface))
                 {
                     // Only Android exposes adbd's interface class.
-                    entry.Classification = PhoneClass.Phone;
+                    MarkPhone(entry);
                 }
             }
 
@@ -290,7 +331,8 @@ namespace TaskbarMonitor.Android
                 {
                     entry.MissingSinceUtc = nowUtc;
                     entry.ClearReadings();
-                    entry.ReadingSource = NoSource;
+                    entry.SourceKey = NoSource;
+                    entry.AdbFailing = false;
                 }
                 else if (nowUtc - entry.MissingSinceUtc.Value >= timings.ReconnectGrace)
                 {
@@ -305,14 +347,12 @@ namespace TaskbarMonitor.Android
             IList<AdbTransport> transports = null;
             if (needsAdb)
             {
-                transports = adb.TryListDevices();
-                if (transports == null && starter != null && nowUtc >= nextServerStartUtc)
+                AdbDeviceList list = adb.ListDevices() ?? new AdbDeviceList(AdbServerState.Unresponsive, null);
+                transports = list.Transports;
+                if (list.State == AdbServerState.NotRunning)
                 {
-                    nextServerStartUtc = nowUtc + timings.ServerStartBackoff;
-                    if (starter.TryStartServer())
-                    {
-                        transports = adb.TryListDevices();
-                    }
+                    // Only when nothing listens: a server that is slow or failing is left alone.
+                    StartServerInBackground(nowUtc);
                 }
             }
 
@@ -328,8 +368,9 @@ namespace TaskbarMonitor.Android
                 {
                     entry.AdbState = AdbLinkState.NoInterface;
                 }
-                else if (node.Serial == null || entry.MergedDuplicate || entry.SerialConflict)
+                else if (node.Serial == null || entry.MergedDuplicate || entry.SerialConflict || AdbTransport.IsNonUsbName(node.Serial))
                 {
+                    // A USB serial spelled like an emulator or network transport could match one of those.
                     entry.AdbState = AdbLinkState.Ambiguous;
                 }
                 else if (transports == null)
@@ -338,7 +379,7 @@ namespace TaskbarMonitor.Android
                 }
                 else
                 {
-                    // Emulator and network transports never carry a USB device's serial, so they never match.
+                    // The serial is not an emulator, network or wireless name, so only a USB transport can match.
                     List<AdbTransport> matches = transports
                         .Where(t => string.Equals(t.Serial, node.Serial, StringComparison.OrdinalIgnoreCase))
                         .ToList();
@@ -394,33 +435,29 @@ namespace TaskbarMonitor.Android
                 {
                     continue;
                 }
-                string descriptor;
-                JobKind kind;
                 string portablePath = PortableDevicePath(entry);
-                if (entry.AdbState == AdbLinkState.Online)
-                {
-                    descriptor = AdbPrefix + entry.AdbSerial;
-                    kind = JobKind.Adb;
-                }
-                else if (portablePath != null)
-                {
-                    descriptor = PortableDevicePrefix + portablePath;
-                    kind = JobKind.PortableDevice;
-                }
-                else
-                {
-                    descriptor = NoSource;
-                    kind = JobKind.Adb;
-                }
-                if (!string.Equals(entry.ReadingSource, descriptor, StringComparison.OrdinalIgnoreCase))
+                string portableKey = portablePath == null ? null : PortableDevicePrefix + portablePath;
+                string sourceKey = entry.AdbState == AdbLinkState.Online ? AdbPrefix + entry.AdbSerial : portableKey ?? NoSource;
+                if (!string.Equals(entry.SourceKey, sourceKey, StringComparison.OrdinalIgnoreCase))
                 {
                     // A mode or authorization change: readings from the old source must not linger.
                     entry.ClearReadings();
-                    entry.ReadingSource = descriptor;
+                    entry.SourceKey = sourceKey;
+                    entry.AdbFailing = false;
                 }
-                if (descriptor != NoSource)
+                if (entry.AdbState == AdbLinkState.Online)
                 {
-                    AddJob(jobs, kind, entry, descriptor, entry.AdbSerial, portablePath);
+                    AddJob(jobs, JobKind.Adb, entry, sourceKey, sourceKey, entry.AdbSerial, null);
+                    if (entry.AdbFailing && portableKey != null)
+                    {
+                        // ADB lists the phone but its reads fail: show basic readings from the USB mode
+                        // meanwhile, while ADB is still tried every cycle.
+                        AddJob(jobs, JobKind.PortableDevice, entry, portableKey, sourceKey, null, portablePath);
+                    }
+                }
+                else if (portableKey != null)
+                {
+                    AddJob(jobs, JobKind.PortableDevice, entry, portableKey, sourceKey, null, portablePath);
                 }
             }
 
@@ -434,7 +471,7 @@ namespace TaskbarMonitor.Android
                 string path = PortableDevicePath(entry);
                 if (path != null)
                 {
-                    AddJob(jobs, JobKind.Classify, entry, PortableDevicePrefix + path, null, path);
+                    AddJob(jobs, JobKind.Classify, entry, PortableDevicePrefix + path, PortableDevicePrefix + path, null, path);
                 }
             }
             return jobs;
@@ -449,12 +486,13 @@ namespace TaskbarMonitor.Android
             return entry.Node.PortableDevicePaths.OrderBy(p => p, StringComparer.OrdinalIgnoreCase).First();
         }
 
-        void AddJob(List<ReadJob> jobs, JobKind kind, PhoneEntry entry, string descriptor, string serial, string portablePath)
+        /// <param name="busyKey">The device route; a read still blocked on it from an earlier cycle is not started again.</param>
+        /// <param name="sourceKey">The phone's source when the read starts; the result is dropped if it has changed.</param>
+        void AddJob(List<ReadJob> jobs, JobKind kind, PhoneEntry entry, string busyKey, string sourceKey, string serial, string portablePath)
         {
             lock (busyLock)
             {
-                // A read that is still blocked from an earlier cycle is not started again.
-                if (!busyDescriptors.Add(descriptor))
+                if (!busyDescriptors.Add(busyKey))
                 {
                     return;
                 }
@@ -482,11 +520,11 @@ namespace TaskbarMonitor.Android
                 {
                     lock (busyLock)
                     {
-                        busyDescriptors.Remove(descriptor);
+                        busyDescriptors.Remove(busyKey);
                     }
                 }
             });
-            jobs.Add(new ReadJob { Kind = kind, Key = entry.Key, Descriptor = descriptor, Task = task });
+            jobs.Add(new ReadJob { Kind = kind, Key = entry.Key, SourceKey = sourceKey, Task = task });
         }
 
         AdbBatteryReading ReadAdb(string serial)
@@ -512,70 +550,129 @@ namespace TaskbarMonitor.Android
 
         void ApplyResults(List<ReadJob> jobs, DateTime nowUtc)
         {
+            // A phone's ADB job is queued before its WPD fallback, so a full reading wins over a basic one.
+            HashSet<string> fullReadings = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (ReadJob job in jobs)
             {
-                if (job.Task.Status != TaskStatus.RanToCompletion)
-                {
-                    // Late results are never applied; a later cycle starts a fresh read.
-                    continue;
-                }
-                ReadResult result = job.Task.Result;
                 PhoneEntry entry;
                 if (!entries.TryGetValue(job.Key, out entry) || entry.MissingSinceUtc.HasValue)
                 {
                     continue;
                 }
-                if (result.Error != null)
+                // Late results are never applied; a later cycle starts a fresh read.
+                ReadResult result = job.Task.Status == TaskStatus.RanToCompletion ? job.Task.Result : null;
+                if (result != null && result.Error != null)
                 {
                     Debug.WriteLine("Android read failed for " + job.Key + ": " + result.Error.Message);
-                    continue;
+                    result = null;
                 }
-                if (job.Kind == JobKind.Classify)
-                {
-                    if (entry.Classification != PhoneClass.Unknown)
-                    {
-                        continue;
-                    }
-                    entry.Classification = result.PortableDevice.CanBePhone ? PhoneClass.Phone : PhoneClass.NotPhone;
-                    if (entry.Classification != PhoneClass.Phone)
-                    {
-                        continue;
-                    }
-                    // Fall through: the classification read is also the phone's first WPD reading.
-                    if (!string.Equals(entry.ReadingSource, job.Descriptor, StringComparison.OrdinalIgnoreCase))
-                    {
-                        entry.ClearReadings();
-                        entry.ReadingSource = job.Descriptor;
-                    }
-                }
-                if (!string.Equals(entry.ReadingSource, job.Descriptor, StringComparison.OrdinalIgnoreCase))
-                {
-                    // The phone switched source while this read was running.
-                    continue;
-                }
+                bool sameSource = string.Equals(entry.SourceKey, job.SourceKey, StringComparison.OrdinalIgnoreCase);
 
-                entry.ClearReadings();
-                entry.ReadingUtc = nowUtc;
-                if (result.Adb != null)
+                switch (job.Kind)
                 {
-                    entry.Percent = result.Adb.Percent;
-                    entry.ChargeStatus = result.Adb.ChargeStatus;
-                    entry.CurrentMilliamps = result.Adb.CurrentMilliamps;
-                    entry.Simulated = result.Adb.Simulated;
-                    if (!string.IsNullOrWhiteSpace(result.Adb.Model))
-                    {
-                        entry.TelemetryModel = result.Adb.Model;
-                    }
-                }
-                else if (result.PortableDevice != null)
-                {
-                    entry.Percent = result.PortableDevice.PowerLevel;
-                    if (!string.IsNullOrWhiteSpace(result.PortableDevice.Model))
-                    {
-                        entry.TelemetryModel = result.PortableDevice.Model;
-                    }
+                    case JobKind.Adb:
+                        if (!sameSource)
+                        {
+                            // The phone switched source while this read was running.
+                            break;
+                        }
+                        entry.AdbFailing = result == null;
+                        if (result != null)
+                        {
+                            ApplyAdbReading(entry, result.Adb, nowUtc);
+                            fullReadings.Add(entry.Key);
+                        }
+                        break;
+
+                    case JobKind.Classify:
+                        if (entry.Classification != PhoneClass.Unknown)
+                        {
+                            break;
+                        }
+                        if (result == null || result.PortableDevice == null || !result.PortableDevice.DeviceType.HasValue)
+                        {
+                            // The device may still be opening its session; give up after a few cycles.
+                            entry.ClassifyAttempts++;
+                            if (entry.ClassifyAttempts >= MaximumClassifyAttempts)
+                            {
+                                entry.Classification = PhoneClass.NotPhone;
+                            }
+                            break;
+                        }
+                        if (!result.PortableDevice.CanBePhone)
+                        {
+                            entry.Classification = PhoneClass.NotPhone;
+                            break;
+                        }
+                        MarkPhone(entry);
+                        // The classification read is also the phone's first WPD reading.
+                        entry.SourceKey = job.SourceKey;
+                        ApplyPortableReading(entry, result.PortableDevice, nowUtc);
+                        break;
+
+                    default:
+                        if (result != null && result.PortableDevice != null && sameSource && !fullReadings.Contains(entry.Key))
+                        {
+                            ApplyPortableReading(entry, result.PortableDevice, nowUtc);
+                        }
+                        break;
                 }
             }
+        }
+
+        void MarkPhone(PhoneEntry entry)
+        {
+            entry.Classification = PhoneClass.Phone;
+            knownPhones.Add(entry.Key);
+        }
+
+        static void ApplyAdbReading(PhoneEntry entry, AdbBatteryReading reading, DateTime nowUtc)
+        {
+            entry.ClearReadings();
+            entry.ReadingKind = AndroidTelemetrySource.Adb;
+            entry.ReadingUtc = nowUtc;
+            entry.Percent = reading.Percent;
+            entry.ChargeStatus = reading.ChargeStatus;
+            entry.CurrentMilliamps = reading.CurrentMilliamps;
+            entry.Simulated = reading.Simulated;
+            if (!string.IsNullOrWhiteSpace(reading.Model))
+            {
+                entry.TelemetryModel = reading.Model;
+            }
+        }
+
+        /// <summary>Basic readings replace every field, so no ADB-only value survives a fallback.</summary>
+        static void ApplyPortableReading(PhoneEntry entry, PortableDeviceInfo info, DateTime nowUtc)
+        {
+            entry.ClearReadings();
+            entry.ReadingKind = AndroidTelemetrySource.PortableDevice;
+            entry.ReadingUtc = nowUtc;
+            entry.Percent = info.PowerLevel;
+            if (!string.IsNullOrWhiteSpace(info.Model))
+            {
+                entry.TelemetryModel = info.Model;
+            }
+        }
+
+        void StartServerInBackground(DateTime nowUtc)
+        {
+            if (starter == null || nowUtc < nextServerStartUtc || (serverStart != null && !serverStart.IsCompleted))
+            {
+                return;
+            }
+            nextServerStartUtc = nowUtc + timings.ServerStartBackoff;
+            // adb start-server can take seconds; WPD phones keep updating and a later cycle finds the server.
+            serverStart = Task.Run(() =>
+            {
+                try
+                {
+                    starter.TryStartServer();
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine("adb start-server failed: " + ex.Message);
+                }
+            });
         }
 
         void ExpireReadings(DateTime nowUtc)
@@ -621,18 +718,7 @@ namespace TaskbarMonitor.Android
             List<AndroidDeviceSnapshot> result = new List<AndroidDeviceSnapshot>();
             foreach (PhoneEntry entry in visible)
             {
-                AndroidTelemetrySource source = AndroidTelemetrySource.None;
-                if (entry.ReadingUtc.HasValue)
-                {
-                    if (entry.ReadingSource.StartsWith(AdbPrefix, StringComparison.Ordinal))
-                    {
-                        source = AndroidTelemetrySource.Adb;
-                    }
-                    else if (entry.ReadingSource.StartsWith(PortableDevicePrefix, StringComparison.Ordinal))
-                    {
-                        source = AndroidTelemetrySource.PortableDevice;
-                    }
-                }
+                AndroidTelemetrySource source = entry.ReadingUtc.HasValue ? entry.ReadingKind : AndroidTelemetrySource.None;
                 string model = entry.TelemetryModel ?? entry.AdbListModel ?? entry.Node.Description;
                 result.Add(new AndroidDeviceSnapshot(
                     entry.Key,

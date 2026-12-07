@@ -4,16 +4,41 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
 
 namespace TaskbarMonitor.Android
 {
+    /// <summary>Outcome of asking the local ADB server for its device list.</summary>
+    public enum AdbServerState
+    {
+        /// <summary>The server returned its device list.</summary>
+        Listed,
+        /// <summary>Nothing is listening on the ADB server port.</summary>
+        NotRunning,
+        /// <summary>Something is listening on the port but did not return a device list.</summary>
+        Unresponsive
+    }
+
+    public sealed class AdbDeviceList
+    {
+        public AdbDeviceList(AdbServerState state, IList<AdbTransport> transports)
+        {
+            State = state;
+            Transports = state == AdbServerState.Listed ? (transports ?? new List<AdbTransport>()) : null;
+        }
+
+        public AdbServerState State { get; }
+        /// <summary>The listed transports; null unless <see cref="State"/> is <see cref="AdbServerState.Listed"/>.</summary>
+        public IList<AdbTransport> Transports { get; }
+    }
+
     /// <summary>Read-only access to the local ADB server.</summary>
     public interface IAdbServer
     {
-        /// <summary>Lists transports, or returns null when no ADB server answers.</summary>
-        IList<AdbTransport> TryListDevices();
+        /// <summary>Lists transports. Never throws; failures are reported through the state.</summary>
+        AdbDeviceList ListDevices();
 
         /// <summary>
         /// Runs a shell command on the device with this exact serial and returns its output.
@@ -72,8 +97,12 @@ namespace TaskbarMonitor.Android
             return DefaultPort;
         }
 
-        public IList<AdbTransport> TryListDevices()
+        public AdbDeviceList ListDevices()
         {
+            if (!IsListening(port))
+            {
+                return new AdbDeviceList(AdbServerState.NotRunning, null);
+            }
             DateTime deadline = DateTime.UtcNow + ListTimeout;
             try
             {
@@ -83,13 +112,38 @@ namespace TaskbarMonitor.Android
                     ReadStatus(socket, deadline);
                     int length = ReadHexLength(socket, deadline);
                     string text = Encoding.UTF8.GetString(ReadExactly(socket, length, deadline));
-                    return AdbTelemetry.ParseDeviceList(text);
+                    return new AdbDeviceList(AdbServerState.Listed, AdbTelemetry.ParseDeviceList(text));
                 }
             }
             catch (Exception ex) when (ex is SocketException || ex is IOException || ex is TimeoutException || ex is AdbProtocolException || ex is ObjectDisposedException)
             {
                 Debug.WriteLine("ADB device list unavailable: " + ex.Message);
-                return null;
+                return new AdbDeviceList(AdbServerState.Unresponsive, null);
+            }
+        }
+
+        /// <summary>
+        /// Whether anything listens on the port. Windows takes about two seconds to refuse a loopback
+        /// connection, longer than the connect timeout, so absence is read from the TCP listener table.
+        /// </summary>
+        static bool IsListening(int port)
+        {
+            try
+            {
+                foreach (IPEndPoint listener in IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners())
+                {
+                    if (listener.Port == port)
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            catch (NetworkInformationException ex)
+            {
+                // Unknown: report a listener so that no server is started on a guess.
+                Debug.WriteLine("TCP listener table unavailable: " + ex.Message);
+                return true;
             }
         }
 
@@ -253,8 +307,8 @@ namespace TaskbarMonitor.Android
 
     /// <summary>
     /// Locates the user's Platform-Tools <c>adb.exe</c> and runs <c>adb start-server</c>. It is used only
-    /// when a phone exposes an ADB interface and no server answers. The server's later lifetime is
-    /// left to normal development tooling.
+    /// when a phone exposes an ADB interface and nothing listens on the server port. The server's later
+    /// lifetime is left to normal development tooling.
     /// </summary>
     public sealed class AdbExecutableStarter : IAdbServerStarter
     {

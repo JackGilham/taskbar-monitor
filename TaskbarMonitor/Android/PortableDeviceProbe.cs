@@ -22,16 +22,16 @@ namespace TaskbarMonitor.Android
 
         /// <summary>
         /// Android's MTP server reports a generic or phone device type (sys.usb.mtp.device_type).
-        /// Cameras, media players and recorders are not treated as phones.
+        /// Cameras, media players, recorders and devices that report no type are not treated as phones.
+        /// In Photo transfer (PTP) mode Android reports the camera type.
         /// </summary>
         public bool CanBePhone
         {
             get
             {
-                return !DeviceType.HasValue
-                    || DeviceType.Value == TypeGeneric
+                return DeviceType.HasValue && (DeviceType.Value == TypeGeneric
                     || DeviceType.Value == TypePhone
-                    || DeviceType.Value == TypePersonalInformationManager;
+                    || DeviceType.Value == TypePersonalInformationManager);
             }
         }
     }

@@ -5,6 +5,8 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Threading;
 using TaskbarMonitor;
@@ -16,28 +18,37 @@ namespace AndroidTests
     {
         public List<UsbPhoneNode> Nodes = new List<UsbPhoneNode>();
         public int Calls;
+        public bool Fail;
 
         public IList<UsbPhoneNode> Scan()
         {
             Calls++;
+            if (Fail)
+            {
+                throw new InvalidOperationException("CM_Get_Device_Interface_List failed");
+            }
             return new List<UsbPhoneNode>(Nodes);
         }
     }
 
     public class FakeAdb : IAdbServer
     {
-        // Null means no server answers.
+        // Null means no device list; UnavailableState says why.
         public List<AdbTransport> Transports = new List<AdbTransport>();
+        public AdbServerState UnavailableState = AdbServerState.NotRunning;
         public Dictionary<string, string> Outputs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, int> DelayMs = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, int> ExecCalls = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         public int ListCalls;
         readonly object sync = new object();
 
-        public IList<AdbTransport> TryListDevices()
+        public AdbDeviceList ListDevices()
         {
             ListCalls++;
-            return Transports == null ? null : new List<AdbTransport>(Transports);
+            List<AdbTransport> current = Transports;
+            return current == null
+                ? new AdbDeviceList(UnavailableState, null)
+                : new AdbDeviceList(AdbServerState.Listed, new List<AdbTransport>(current));
         }
 
         public string Exec(string serial, string command, TimeSpan timeout)
@@ -74,19 +85,182 @@ namespace AndroidTests
 
     public class FakeStarter : IAdbServerStarter
     {
-        public int Calls;
+        int calls;
         public FakeAdb Adb;
         public List<AdbTransport> TransportsAfterStart;
 
+        public int Calls
+        {
+            get { return Thread.VolatileRead(ref calls); }
+        }
+
+        // Called on a background task by the collector.
         public bool TryStartServer()
         {
-            Calls++;
-            if (TransportsAfterStart == null)
+            bool started = false;
+            if (TransportsAfterStart != null)
             {
-                return false;
+                Adb.Transports = TransportsAfterStart;
+                started = true;
             }
-            Adb.Transports = TransportsAfterStart;
-            return true;
+            Interlocked.Increment(ref calls);
+            return started;
+        }
+
+        public bool WaitForCalls(int count)
+        {
+            Stopwatch watch = Stopwatch.StartNew();
+            while (Calls < count && watch.ElapsedMilliseconds < 3000)
+            {
+                Thread.Sleep(10);
+            }
+            return Calls >= count;
+        }
+    }
+
+    /// <summary>A loopback server speaking enough of the ADB smart-socket protocol for the client.</summary>
+    public class FakeAdbSocketServer : IDisposable
+    {
+        readonly TcpListener listener;
+        readonly Thread thread;
+        volatile bool stopping;
+        public volatile string DeviceList = "";
+        public volatile bool FailList;
+        public Dictionary<string, string> Outputs = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        public FakeAdbSocketServer(int port)
+        {
+            listener = new TcpListener(IPAddress.Loopback, port);
+            listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+            listener.Start();
+            thread = new Thread(Serve);
+            thread.IsBackground = true;
+            thread.Start();
+        }
+
+        public int Port
+        {
+            get { return ((IPEndPoint)listener.LocalEndpoint).Port; }
+        }
+
+        void Serve()
+        {
+            while (!stopping)
+            {
+                Socket client;
+                try
+                {
+                    client = listener.AcceptSocket();
+                }
+                catch (SocketException)
+                {
+                    return;
+                }
+                catch (ObjectDisposedException)
+                {
+                    return;
+                }
+                catch (InvalidOperationException)
+                {
+                    return;
+                }
+                using (client)
+                {
+                    try
+                    {
+                        Handle(client);
+                    }
+                    catch (SocketException)
+                    {
+                    }
+                    catch (IOException)
+                    {
+                    }
+                }
+            }
+        }
+
+        void Handle(Socket client)
+        {
+            string request = ReadRequest(client);
+            if (request == "host:devices-l")
+            {
+                Send(client, FailList ? "FAIL" + Framed("server busy") : "OKAY" + Framed(DeviceList));
+                return;
+            }
+            if (request.StartsWith("host:transport:", StringComparison.Ordinal))
+            {
+                string serial = request.Substring("host:transport:".Length);
+                string output;
+                lock (Outputs)
+                {
+                    Outputs.TryGetValue(serial, out output);
+                }
+                if (output == null)
+                {
+                    Send(client, "FAIL" + Framed("device '" + serial + "' not found"));
+                    return;
+                }
+                Send(client, "OKAY");
+                if (!ReadRequest(client).StartsWith("exec:", StringComparison.Ordinal))
+                {
+                    Send(client, "FAIL" + Framed("unsupported"));
+                    return;
+                }
+                // Closing the connection ends the command's output.
+                Send(client, "OKAY" + output);
+                client.Shutdown(SocketShutdown.Send);
+                return;
+            }
+            Send(client, "FAIL" + Framed("unknown host service"));
+        }
+
+        static string Framed(string payload)
+        {
+            return System.Text.Encoding.UTF8.GetByteCount(payload).ToString("x4") + payload;
+        }
+
+        static string ReadRequest(Socket socket)
+        {
+            int length = Convert.ToInt32(System.Text.Encoding.ASCII.GetString(ReadExactly(socket, 4)), 16);
+            return System.Text.Encoding.UTF8.GetString(ReadExactly(socket, length));
+        }
+
+        static byte[] ReadExactly(Socket socket, int count)
+        {
+            byte[] buffer = new byte[count];
+            int read = 0;
+            while (read < count)
+            {
+                int received = socket.Receive(buffer, read, count - read, SocketFlags.None);
+                if (received == 0)
+                {
+                    throw new IOException("client closed");
+                }
+                read += received;
+            }
+            return buffer;
+        }
+
+        static void Send(Socket socket, string text)
+        {
+            socket.Send(System.Text.Encoding.UTF8.GetBytes(text));
+        }
+
+        public static int FreePort()
+        {
+            TcpListener probe = new TcpListener(IPAddress.Loopback, 0);
+            probe.Start();
+            int port = ((IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+            return port;
+        }
+
+        public void Dispose()
+        {
+            stopping = true;
+            listener.Stop();
+            thread.Join(2000);
         }
     }
 
@@ -227,6 +401,7 @@ namespace AndroidTests
             Ordering();
             Sources();
             Robustness();
+            AdbProtocol();
             HistoryAndExpiry();
             Rendering();
             OptionsAndResolution();
@@ -283,6 +458,14 @@ namespace AndroidTests
             r = AdbTelemetry.ParseTelemetry(Fixtures.Read("charging.txt").Replace("\n", "\r\n"));
             Check("CRLF output parses", r != null && r.Percent == 64f);
 
+            r = AdbTelemetry.ParseTelemetry(Fixtures.Telemetry("Pixel 7", 64, 2, long.MinValue)
+                .Replace("@TM-SYSFS-CURRENT\n", "@TM-SYSFS-CURRENT\n" + long.MinValue + "\n"));
+            Check("current at the 64-bit minimum: rejected without losing the reading", r != null && r.Percent == 64f && r.ChargeStatus == AndroidChargeStatus.Charging && !r.CurrentMicroamps.HasValue);
+
+            Check("transport names: emulator, network and wireless are never USB",
+                AdbTransport.IsNonUsbName("emulator-5554") && AdbTransport.IsNonUsbName("192.168.1.20:5555")
+                && AdbTransport.IsNonUsbName("adb-SERIAL-AbCdEf._adb-tls-connect._tcp") && !AdbTransport.IsNonUsbName("2A111FDH200ABC"));
+
             List<AdbTransport> devices = AdbTelemetry.ParseDeviceList(Fixtures.Read("devices-l.txt"));
             Check("devices-l: all lines parsed", devices.Count == 7);
             Check("devices-l: state and model", devices[0].State == "device" && devices[0].Model == "Pixel 7");
@@ -304,8 +487,12 @@ namespace AndroidTests
             Check("text: unauthorized is distinguished from battery state", s.StatusText == "Unauthorized");
             s = new AndroidDeviceSnapshot("k", "P", AndroidTelemetrySource.None, AdbLinkState.Offline, null, null, null, false, false, null);
             Check("text: offline", s.StatusText == "ADB offline" && s.PercentText == "\u2014%");
-            s = new AndroidDeviceSnapshot("k", "P", AndroidTelemetrySource.None, AdbLinkState.Online, null, null, null, false, false, null);
+            s = new AndroidDeviceSnapshot("k", "P", AndroidTelemetrySource.None, AdbLinkState.NotListed, null, null, null, false, false, null);
             Check("text: no reading yet", s.StatusText == "No data");
+            s = new AndroidDeviceSnapshot("k", "P", AndroidTelemetrySource.None, AdbLinkState.Online, null, null, null, false, false, null);
+            Check("text: listed by ADB but the read failed", s.StatusText == "ADB error");
+            s = new AndroidDeviceSnapshot("k", "P", AndroidTelemetrySource.PortableDevice, AdbLinkState.Online, 70f, null, null, false, false, null);
+            Check("text: WPD fallback while ADB reads fail", s.StatusText == "ADB error" && s.PercentText == "70%" && !s.CurrentMilliamps.HasValue);
             s = new AndroidDeviceSnapshot("k", "P", AndroidTelemetrySource.Adb, AdbLinkState.Online, null, null, 812, true, false, null);
             Check("text: simulated", s.StatusText == "Simulated");
             s = new AndroidDeviceSnapshot("k", "P", AndroidTelemetrySource.None, AdbLinkState.Online, null, null, null, false, true, null);
@@ -369,6 +556,29 @@ namespace AndroidTests
             list = h.Cycle(5);
             Check("wireless transport does not stand in for the USB phone", list.Count == 1 && list[0].AdbState == AdbLinkState.NotListed && list[0].Source == AndroidTelemetrySource.None);
             Check("wireless transport is never queried", h.Adb.ExecCalls.Count == 0);
+
+            // A USB serial spelled like an emulator transport must not pick up the emulator's battery.
+            h = new Harness();
+            UsbPhoneNode lookalike = new UsbPhoneNode("USB\\VID_18D1&PID_4EE7\\emulator-5554");
+            lookalike.HasAdbInterface = true;
+            lookalike.Description = "Pixel 7";
+            h.Scanner.Nodes.Add(lookalike);
+            h.Adb.Transports.Add(new AdbTransport("emulator-5554", "device", "sdk_gphone64"));
+            h.Adb.Outputs["emulator-5554"] = Fixtures.Read("charging.txt");
+            list = h.Cycle(0);
+            Check("USB serial named like an emulator: no emulator readings attributed", list.Count == 1 && list[0].AdbState == AdbLinkState.Ambiguous && list[0].Source == AndroidTelemetrySource.None && h.Adb.ExecCalls.Count == 0);
+
+            // A phone back after the grace period is a new connection, even if no scan saw it missing at the deadline.
+            h = new Harness();
+            h.Timings.HistoryInterval = TimeSpan.FromSeconds(1);
+            h.AdbPhone("OLD", "4EE7", -20, "Phone A", 40, 2, 500000);
+            h.AdbPhone("MID", "4EE7", -10, "Phone B", 50, 2, 500000);
+            h.Cycle(0);
+            h.Unplug("OLD");
+            h.Cycle(1);
+            h.AdbPhone("OLD", "4EE7", 13, "Phone A", 41, 2, 500000);
+            list = h.Cycle(13);
+            Check("replug after the grace period: newest, with a fresh history", Keys(list) == "Phone B,Phone A" && list[1].History.Count == 1 && list[1].Percent == 41f);
         }
 
         static void Sources()
@@ -405,12 +615,42 @@ namespace AndroidTests
             h.Adb.Transports = null;
             list = h.Cycle(0);
             Check("missing ADB: basic readings", list.Count == 1 && list[0].AdbState == AdbLinkState.ServerUnavailable && list[0].Percent == 77f && list[0].StatusText == "No ADB");
+            bool firstStart = h.Starter.WaitForCalls(1);
             h.Cycle(5);
-            Check("missing ADB: server start attempts back off", h.Starter.Calls == 1);
+            Thread.Sleep(50);
+            Check("missing ADB: server start attempts back off", firstStart && h.Starter.Calls == 1);
             h.Starter.TransportsAfterStart = new List<AdbTransport> { new AdbTransport("PIXEL9", "device", "Pixel_9") };
             h.Adb.Outputs["PIXEL9"] = Fixtures.Telemetry("Pixel 9", 78, 3, -200000);
-            list = h.Cycle(60);
-            Check("missing ADB: a started server gives full readings", h.Starter.Calls == 2 && list[0].Source == AndroidTelemetrySource.Adb && list[0].StatusText == "Discharging");
+            h.Cycle(60);
+            bool secondStart = h.Starter.WaitForCalls(2);
+            list = h.Cycle(5);
+            Check("missing ADB: a server started in the background gives full readings", secondStart && h.Starter.Calls == 2 && list[0].Source == AndroidTelemetrySource.Adb && list[0].StatusText == "Discharging");
+
+            // A server that listens but fails is never restarted.
+            h = new Harness();
+            node = h.WpdPhone("PIXEL9", "4EE2", -5, "Pixel 9", 77, PortableDeviceInfo.TypeGeneric);
+            node.HasAdbInterface = true;
+            h.Adb.Transports = null;
+            h.Adb.UnavailableState = AdbServerState.Unresponsive;
+            h.Cycle(0);
+            list = h.Cycle(61);
+            Thread.Sleep(100);
+            Check("unresponsive ADB server: not restarted, basic readings kept", h.Starter.Calls == 0 && list[0].StatusText == "No ADB" && list[0].Percent == 77f);
+
+            // ADB lists the phone but its reads fail: WPD readings meanwhile, with ADB retried every cycle.
+            h = new Harness();
+            node = h.WpdPhone("FLAKY", "4EE2", -5, "Pixel 7", 70, PortableDeviceInfo.TypePhone);
+            node.HasAdbInterface = true;
+            h.Adb.Transports.Add(new AdbTransport("FLAKY", "device", "Pixel_7"));
+            list = h.Cycle(0);
+            Check("ADB reads failing: reported as an ADB error", list.Count == 1 && list[0].StatusText == "ADB error" && !list[0].Percent.HasValue);
+            list = h.Cycle(5);
+            Check("ADB reads failing: WPD percentage shown meanwhile", list[0].Source == AndroidTelemetrySource.PortableDevice && list[0].Percent == 70f && list[0].StatusText == "ADB error" && !list[0].CurrentMilliamps.HasValue);
+            list = h.Cycle(5);
+            Check("ADB reads failing: ADB still tried every cycle", h.Adb.Calls("FLAKY") == 3 && list[0].Percent == 70f);
+            h.Adb.Outputs["FLAKY"] = Fixtures.Telemetry("Pixel 7", 71, 2, 900000);
+            list = h.Cycle(5);
+            Check("ADB recovered: full readings replace the fallback", list[0].Source == AndroidTelemetrySource.Adb && list[0].ValueText == "71%  +900 mA" && list[0].StatusText == "Charging");
 
             // Identity only: ADB interface but no server and no WPD.
             h = new Harness();
@@ -430,6 +670,41 @@ namespace AndroidTests
             Check("WPD-only: camera excluded, phone shown in its first cycle", Keys(list) == "Pixel 7a" && list[0].Percent == 33f);
             h.Cycle(5);
             Check("WPD-only: camera is not read again once classified", h.Wpd.Calls.Values.Min() == 1);
+
+            // A device that reports no type is retried a few times, then left out.
+            h = new Harness();
+            UsbPhoneNode untyped = h.WpdPhone("UNTYPED", "0002", -5, "Gadget", 50, PortableDeviceInfo.TypeGeneric);
+            string untypedPath = untyped.PortableDevicePaths[0];
+            h.Wpd.Infos[untypedPath].DeviceType = null;
+            list = h.Cycle(0);
+            Check("WPD type missing: not shown while unknown", list.Count == 0);
+            for (int i = 0; i < 8; i++)
+            {
+                list = h.Cycle(5);
+            }
+            Check("WPD type missing: left out after bounded retries", list.Count == 0 && h.Wpd.Calls[untypedPath] == 6);
+
+            // Photo transfer (PTP): Android reports the camera type.
+            h = new Harness();
+            h.WpdPhone("PTPPHONE", "4EE6", -5, "Pixel 7", 60, PortableDeviceInfo.TypeCamera);
+            list = h.Cycle(0);
+            Check("PTP first: a phone reporting the camera type is not shown", list.Count == 0);
+            h.Unplug("PTPPHONE");
+            h.Cycle(2);
+            h.WpdPhone("PTPPHONE", "4EE1", 0, "Pixel 7", 60, PortableDeviceInfo.TypePhone);
+            list = h.Cycle(2);
+            Check("PTP to MTP: classified again after the mode change and shown", Keys(list) == "Pixel 7" && list[0].Percent == 60f);
+            h.Unplug("PTPPHONE");
+            h.Cycle(2);
+            h.WpdPhone("PTPPHONE", "4EE6", 0, "Pixel 7", 61, PortableDeviceInfo.TypeCamera);
+            list = h.Cycle(2);
+            Check("MTP to PTP: a known phone keeps its graph with basic readings", list.Count == 1 && list[0].Percent == 61f);
+            h.Unplug("PTPPHONE");
+            h.Cycle(2);
+            h.Cycle(15);
+            h.WpdPhone("PTPPHONE", "4EE6", 0, "Pixel 7", 62, PortableDeviceInfo.TypeCamera);
+            list = h.Cycle(2);
+            Check("PTP replug: a phone seen earlier in the session is still shown", list.Count == 1 && list[0].Percent == 62f);
 
             // Serial conflicts.
             h = new Harness();
@@ -480,14 +755,14 @@ namespace AndroidTests
             list = h.Cycle(5);
             Check("late result after source change is discarded", !list[0].Percent.HasValue && !list[0].ChargeStatus.HasValue && list[0].StatusText == "Unauthorized");
 
-            // Results follow serials, not list order or transport ids, across a server restart.
+            // Results follow serials, not the order of the device list.
             h = new Harness();
             h.AdbPhone("AAA", "4EE7", -10, "Phone A", 11, 2, 1000);
             h.AdbPhone("BBB", "4EE7", -5, "Phone B", 22, 2, 1000);
             h.Cycle(0);
             h.Adb.Transports.Reverse();
             list = h.Cycle(5);
-            Check("server restart: readings stay with their phones", list[0].Model == "Phone A" && list[0].Percent == 11f && list[1].Percent == 22f);
+            Check("device list order: readings stay with their phones", list[0].Model == "Phone A" && list[0].Percent == 11f && list[1].Percent == 22f);
 
             // A truncated reply (unplug mid-read) keeps the last good reading rather than a partial one.
             h.Adb.Outputs["AAA"] = Fixtures.Read("truncated.txt");
@@ -499,7 +774,20 @@ namespace AndroidTests
             list = h.Cycle(5);
             Check("read error: contained, graph kept", list.Count == 2 && list[1].Percent == 22f);
 
-            // Scanner failure is surfaced to the worker loop, which logs and continues.
+            // Discovery failures keep phones in place, but their readings still expire.
+            h = new Harness();
+            h.AdbPhone("AAA", "4EE7", -10, "Phone A", 11, 2, 1000);
+            h.Cycle(0);
+            h.Scanner.Fail = true;
+            int events = h.UpdatedEvents;
+            list = h.Cycle(10);
+            Check("discovery failure: phone and recent reading kept, snapshot still published", list.Count == 1 && list[0].Percent == 11f && h.UpdatedEvents == events + 1);
+            list = h.Cycle(15);
+            Check("discovery failure: readings still expire", list.Count == 1 && !list[0].Percent.HasValue);
+            h.Scanner.Fail = false;
+            list = h.Cycle(5);
+            Check("discovery failure: readings resume when discovery recovers", list.Count == 1 && list[0].Percent == 11f);
+
             Harness disabled = new Harness();
             disabled.AdbPhone("AAA", "4EE7", -10, "Phone A", 11, 2, 1000);
             disabled.Cycle(0);
@@ -507,6 +795,48 @@ namespace AndroidTests
             int scans = disabled.Scanner.Calls;
             list = disabled.Cycle(5);
             Check("disabled: graphs removed and nothing polled", list.Count == 0 && disabled.Scanner.Calls == scans);
+        }
+
+        static void AdbProtocol()
+        {
+            Check("adb client: nothing listening is reported as not running", new AdbServerClient(FakeAdbSocketServer.FreePort()).ListDevices().State == AdbServerState.NotRunning);
+
+            TimeSpan timeout = TimeSpan.FromSeconds(3);
+            int port;
+            using (FakeAdbSocketServer server = new FakeAdbSocketServer(0))
+            {
+                port = server.Port;
+                server.DeviceList = "AAA\tdevice product:a model:Phone_A device:a transport_id:1\nBBB\tdevice product:b model:Phone_B device:b transport_id:2\n";
+                server.Outputs["AAA"] = Fixtures.Telemetry("Phone A", 11, 2, 1000);
+                server.Outputs["BBB"] = Fixtures.Telemetry("Phone B", 22, 3, -1000);
+                AdbServerClient client = new AdbServerClient(port);
+                AdbDeviceList list = client.ListDevices();
+                Check("adb client: lists transports", list.State == AdbServerState.Listed && list.Transports.Count == 2 && list.Transports[1].Model == "Phone B");
+                AdbBatteryReading reading = AdbTelemetry.ParseTelemetry(client.Exec("BBB", AdbTelemetry.TelemetryCommand, timeout));
+                Check("adb client: exec reaches the phone with that serial", reading != null && reading.Model == "Phone B" && reading.Percent == 22f);
+                server.FailList = true;
+                Check("adb client: a listening server that fails is unresponsive, not absent", client.ListDevices().State == AdbServerState.Unresponsive);
+            }
+
+            // Restart on the same port with new transport ids, a different order and one phone gone.
+            using (FakeAdbSocketServer restarted = new FakeAdbSocketServer(port))
+            {
+                restarted.DeviceList = "BBB\tdevice product:b model:Phone_B device:b transport_id:1\n";
+                restarted.Outputs["BBB"] = Fixtures.Telemetry("Phone B", 23, 3, -1000);
+                AdbServerClient client = new AdbServerClient(port);
+                AdbBatteryReading reading = AdbTelemetry.ParseTelemetry(client.Exec("BBB", AdbTelemetry.TelemetryCommand, timeout));
+                Check("server restart: a serial still reaches its own phone", reading != null && reading.Model == "Phone B" && reading.Percent == 23f);
+                bool failed = false;
+                try
+                {
+                    client.Exec("AAA", AdbTelemetry.TelemetryCommand, timeout);
+                }
+                catch (AdbProtocolException)
+                {
+                    failed = true;
+                }
+                Check("server restart: a phone gone after the restart fails rather than reading another", failed);
+            }
         }
 
         static void HistoryAndExpiry()
@@ -525,7 +855,7 @@ namespace AndroidTests
             list = h.Cycle(10);
             Check("expiry: recent reading still shown", list[0].Percent == 50f);
             list = h.Cycle(15);
-            Check("expiry: stale reading cleared", !list[0].Percent.HasValue && list[0].StatusText == "No data");
+            Check("expiry: stale reading cleared", !list[0].Percent.HasValue && list[0].StatusText == "ADB error");
             list = h.Cycle(30);
             Check("history: a gap is recorded while unavailable", list[0].History.Any(v => !v.HasValue));
 
@@ -601,6 +931,9 @@ namespace AndroidTests
                     Check("draw: stays within its slot", !outside);
                     string fitted = AndroidGraphRenderer.Fit(graphics, "Galaxy Z Fold6 Special Edition", title, plot);
                     Check("draw: long model shortened with an ellipsis", fitted.EndsWith("\u2026") && graphics.MeasureString(fitted, title).Width <= plot);
+                    string huge = AndroidGraphRenderer.Fit(graphics, new string('W', 5000), title, plot);
+                    Check("draw: a very long model is shortened to fit", huge.EndsWith("\u2026") && huge.Length <= 65 && graphics.MeasureString(huge, title).Width <= plot);
+                    Check("draw: a short model is unchanged", AndroidGraphRenderer.Fit(graphics, "Pixel 7", title, plot) == "Pixel 7");
                 }
             }
 
