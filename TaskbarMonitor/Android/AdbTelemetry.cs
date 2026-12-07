@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 
 namespace TaskbarMonitor.Android
 {
@@ -44,6 +45,12 @@ namespace TaskbarMonitor.Android
         public long? CurrentMicroamps { get; internal set; }
         /// <summary>The battery service reported <c>UPDATES STOPPED</c>, so level and status are simulated.</summary>
         public bool Simulated { get; internal set; }
+        /// <summary>
+        /// The kernel's random ID for the phone's current boot, lowercase, or null if unreadable. It stays the
+        /// same across USB mode changes and differs between phones, so it shows whether a phone that arrives
+        /// again under the same USB identity is the same one.
+        /// </summary>
+        public string BootId { get; internal set; }
 
         public int? CurrentMilliamps
         {
@@ -65,6 +72,7 @@ namespace TaskbarMonitor.Android
         const string SectionBattery = "@TM-BATTERY";
         const string SectionCommandCurrent = "@TM-CMD-CURRENT";
         const string SectionSysfsCurrent = "@TM-SYSFS-CURRENT";
+        const string SectionBoot = "@TM-BOOT";
         const string SectionEnd = "@TM-END";
 
         /// <summary>Largest plausible phone battery current, in microamps (20 A).</summary>
@@ -79,6 +87,7 @@ namespace TaskbarMonitor.Android
             "echo " + SectionBattery + ";dumpsys battery 2>/dev/null;" +
             "echo " + SectionCommandCurrent + ";cmd battery get current_now 2>/dev/null;" +
             "echo " + SectionSysfsCurrent + ";cat /sys/class/power_supply/battery/current_now 2>/dev/null;" +
+            "echo " + SectionBoot + ";cat /proc/sys/kernel/random/boot_id 2>/dev/null;" +
             "echo " + SectionEnd;
 
         /// <summary>Parses the text of <c>host:devices-l</c>. Malformed lines are skipped.</summary>
@@ -159,7 +168,25 @@ namespace TaskbarMonitor.Android
             long? commandCurrent = ParseSingleInteger(sections, SectionCommandCurrent);
             long? sysfsCurrent = ParseSingleInteger(sections, SectionSysfsCurrent);
             reading.CurrentMicroamps = SelectCurrent(commandCurrent, sysfsCurrent, reading.Simulated);
+            reading.BootId = ParseBootId(sections);
             return reading;
+        }
+
+        /// <summary>Accepts exactly one line holding a UUID, as the kernel prints it; anything else is null.</summary>
+        static string ParseBootId(Dictionary<string, List<string>> sections)
+        {
+            List<string> lines;
+            if (!sections.TryGetValue(SectionBoot, out lines))
+            {
+                return null;
+            }
+            List<string> values = lines.Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
+            Guid parsed;
+            if (values.Count != 1 || !Guid.TryParseExact(values[0], "D", out parsed))
+            {
+                return null;
+            }
+            return parsed.ToString("D");
         }
 
         /// <summary>

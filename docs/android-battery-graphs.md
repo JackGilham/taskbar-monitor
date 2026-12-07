@@ -45,7 +45,9 @@ session, or once it is switched to File transfer.
 Other status lines:
 
 - **Reconnecting**: the phone left USB within the last 10 seconds, typically
-  while it re-enumerates after a USB mode change. It keeps its position.
+  while it re-enumerates after a USB mode change, or it has arrived again and
+  ADB has not yet shown that it is the same phone (up to 15 seconds). It keeps
+  its position.
 - **ADB offline**: the ADB server lists the phone as offline.
 - **Ambiguous ID**: another connected device reports the same USB serial, or the
   serial is spelled like an emulator or network ADB transport, so ADB readings
@@ -65,18 +67,27 @@ app starts are ordered too. A phone that is disconnected for more than 10 second
 loses its graph and returns as the newest when reconnected. If discovery itself
 fails, the known phones keep their positions and their readings expire as usual.
 
+**New arrivals.** Windows cannot tell a USB mode change from another device
+with the same vendor ID and serial: both show as a new arrival of that USB
+identity. The graph keeps its position, but its history, model and readings
+are kept only if ADB shows that it is the same phone. The first ADB reading
+after the arrival must report the same Android boot ID as the readings before
+it; the graph shows Reconnecting until then, and nothing else is applied. A
+different boot ID means another device, which gets a fresh graph in its own
+arrival position. If no ADB reading confirms the phone within 15 seconds, or
+the phone was never read over ADB, the graph keeps its position and starts a
+fresh history.
+
 **ADB.** The app talks to the local ADB server on `127.0.0.1:5037`, or the
 port in `ANDROID_ADB_SERVER_PORT`. It selects each phone by its USB serial, so
 results cannot move to another phone after a server restart. Emulator, network
 and wireless transport names are never matched to a USB phone. On Windows, the
 server's device list does not say which transports are USB, so this relies on
-those names. Because ADB routes a read by serial alone, the USB devices are
-listed again once the reads end. A result is used only if the same USB device,
-with the same Windows arrival time, still has that serial. A disconnect and
-reconnect during the read therefore discards it, as does a missing arrival time.
-A read that finishes after the 8-second deadline is never used. One shell command per read returns the model,
-`dumpsys battery`, `cmd battery get current_now` and
-`/sys/class/power_supply/battery/current_now`.
+those names. One shell command per read returns the model, `dumpsys battery`,
+`cmd battery get current_now`, `/sys/class/power_supply/battery/current_now`
+and the boot ID from `/proc/sys/kernel/random/boot_id`. The model in the ADB
+server's device list is not used, because it is not confirmed to come from the
+same USB device.
 
 If an ADB read fails, the charging status and rate are withdrawn at once and
 the status line shows `ADB error`; the last percentage stays until it expires.
@@ -96,7 +107,7 @@ invalid. Values above 20 A are rejected.
 
 **WPD.** In File transfer and Photo transfer modes, the app reads the model,
 battery level and device type from the phone's WPD device object, opened
-read-only. A device seen only through WPD must report a generic, phone or PIM
+read-only, by its interface path. A device seen only through WPD must report a generic, phone or PIM
 device type, so cameras and media players do not take a slot. A device that
 reports no type is read up to six times, then left out until its USB mode
 changes or it is reconnected. The WPD power
@@ -105,8 +116,16 @@ Pixel 7 reports battery power while charging from the same USB port.
 
 **Polling.** A background thread polls every 5 seconds. Each phone is read
 separately with an 8-second deadline. A read that is still blocked is not
-started again. A result is used only if the phone and its data source are
-unchanged when it completes. Readings expire after 20 seconds without a
+started again, and a read that finishes after the deadline is never used. A
+result is used only if the phone and its data source are unchanged when it
+completes.
+
+ADB routes a read by serial and WPD by interface path, so a device that
+replaces the phone during a read would answer it. The USB devices are therefore
+listed again once the reads end. A result is used only if the same USB device,
+with the same Windows arrival time, still has that serial or interface path. A
+disconnect and reconnect during the read discards it, as does a missing arrival
+time or a failed listing. Readings expire after 20 seconds without a
 successful read. Only the five visible phones are polled. A device seen only
 through WPD is read once to check its device type.
 
@@ -147,8 +166,13 @@ Older configuration files without these fields use the defaults.
   the newest phone if moved to another USB port.
 - Two connected devices with the same vendor ID and serial share one graph with
   no readings. When one of them leaves, the other starts a fresh graph without
-  the shared graph's history. Two devices from different vendors with the same serial each
-  get a graph, with WPD readings only.
+  the shared graph's history. Two devices from different vendors with the same
+  serial each get a graph, with WPD readings only.
+- Without USB debugging, nothing shows that a phone back after a USB mode change
+  is the same phone, so its graph keeps its position but starts a fresh history.
+  For the same reason, a device that replaces another with the same vendor ID
+  and serial within 10 seconds takes over its position (with a fresh history)
+  unless ADB reports a different boot ID.
 - A phone that takes longer than 10 seconds to re-enumerate after a USB mode
   change is treated as disconnected and returns as the newest phone.
 
@@ -169,8 +193,10 @@ device list parsing including emulator, network and unauthorized transports,
 ordering with six phones, promotion and replugging, mode changes between full
 and basic readings, File and Photo transfer classification, authorization
 delay, missing or unresponsive ADB and server start backoff, failing ADB reads,
-blocked and late reads, serial conflicts, discovery failures, history and
-expiry, graph sizing at 96 and 144 DPI, and settings. A loopback fake of the
+blocked and late reads, serial conflicts, boot ID continuity after a mode
+change, a same-serial replacement with and without an observed gap, ADB and WPD
+reads across a reconnect, discovery failures, history and expiry, graph sizing
+at 96 and 144 DPI, and settings. A loopback fake of the
 ADB server checks the client's protocol handling, including a server restart.
 
 On 7 December 2026, the checks passed alongside the strict Release build and the
@@ -180,10 +206,13 @@ then checked live through the real discovery, ADB and WPD code:
 - Charging only with USB debugging: full readings (about 70%, Charging, about
   +1,100 mA). A full poll took 90–220 ms.
 - Switching to File transfer, then Photo transfer, then back to charging only:
-  one graph throughout, with continuous history. With ADB withheld, WPD supplied
-  the percentage in both transfer modes while the phone was locked, and the
-  graph fell back to identity only in charging-only mode. The phone reported
-  the WPD phone type in File transfer and the camera type in Photo transfer.
+  one graph throughout, with continuous history. Each mode change was a new USB
+  arrival, and the boot ID confirmed the same phone each time. With ADB
+  withheld, WPD supplied the percentage in both transfer modes while the phone
+  was locked, the graph fell back to identity only in charging-only mode, and
+  each mode change kept the graph's position with a fresh history. The phone
+  reported the WPD phone type in File transfer and the camera type in Photo
+  transfer.
 
 Not yet checked live: USB debugging turned off on the phone, the authorization
 prompt, a discharging phone, more than one phone, an Explorer restart and the

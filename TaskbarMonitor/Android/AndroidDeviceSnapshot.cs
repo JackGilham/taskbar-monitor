@@ -22,7 +22,7 @@ namespace TaskbarMonitor.Android
         None,
         /// <summary>Authorized USB ADB: percentage, charge status and net battery current.</summary>
         Adb,
-        /// <summary>Windows Portable Devices in the phone's current USB mode: percentage and power source.</summary>
+        /// <summary>Windows Portable Devices in the phone's current USB mode: percentage and model.</summary>
         PortableDevice
     }
 
@@ -89,7 +89,10 @@ namespace TaskbarMonitor.Android
         public int? CurrentMilliamps { get; }
         /// <summary>ADB reported a simulated battery state (<c>dumpsys battery set</c>).</summary>
         public bool Simulated { get; }
-        /// <summary>The phone disappeared from USB and may be re-enumerating after a mode change.</summary>
+        /// <summary>
+        /// The phone disappeared from USB and may be re-enumerating after a mode change, or has arrived again
+        /// and is not yet shown to be the same phone.
+        /// </summary>
         public bool Reconnecting { get; }
         /// <summary>Battery percentage samples, oldest first. Null marks a gap.</summary>
         public IReadOnlyList<float?> History { get; }

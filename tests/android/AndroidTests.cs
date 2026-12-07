@@ -319,6 +319,9 @@ namespace AndroidTests
         public Dictionary<string, int> Calls = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         readonly object sync = new object();
 
+        // Runs at the start of Read on the read's worker thread, for example to reconnect the USB device.
+        public Action<string> OnRead;
+
         public PortableDeviceInfo Read(string devicePath)
         {
             lock (sync)
@@ -326,6 +329,11 @@ namespace AndroidTests
                 int count;
                 Calls.TryGetValue(devicePath, out count);
                 Calls[devicePath] = count + 1;
+            }
+            Action<string> hook = OnRead;
+            if (hook != null)
+            {
+                hook(devicePath);
             }
             PortableDeviceInfo info;
             if (!Infos.TryGetValue(devicePath, out info))
@@ -409,11 +417,28 @@ namespace AndroidTests
             return File.ReadAllText(Path.Combine(Directory, name));
         }
 
+        // Each model stands for one phone in these tests, so each model gets a boot ID of its own.
         public static string Telemetry(string model, int level, int status, long currentMicroamps)
+        {
+            return Telemetry(model, level, status, currentMicroamps, BootIdFor(model));
+        }
+
+        public static string Telemetry(string model, int level, int status, long currentMicroamps, string bootId)
         {
             return "@TM-MODEL\n" + model + "\n@TM-BATTERY\nCurrent Battery Service state:\n  AC powered: false\n  USB powered: true\n" +
                 "  status: " + status + "\n  present: true\n  level: " + level + "\n  scale: 100\n" +
-                "@TM-CMD-CURRENT\n" + currentMicroamps + "\n@TM-SYSFS-CURRENT\n@TM-END\n";
+                "@TM-CMD-CURRENT\n" + currentMicroamps + "\n@TM-SYSFS-CURRENT\n@TM-BOOT\n" + bootId + "\n@TM-END\n";
+        }
+
+        public static string BootIdFor(string model)
+        {
+            byte[] bytes = new byte[16];
+            byte[] text = System.Text.Encoding.UTF8.GetBytes(model);
+            for (int i = 0; i < text.Length; i++)
+            {
+                bytes[i % 16] ^= (byte)(text[i] + i);
+            }
+            return new Guid(bytes).ToString("D");
         }
     }
 
@@ -510,6 +535,14 @@ namespace AndroidTests
             r = AdbTelemetry.ParseTelemetry(Fixtures.Telemetry("Pixel 7", 64, 2, long.MinValue)
                 .Replace("@TM-SYSFS-CURRENT\n", "@TM-SYSFS-CURRENT\n" + long.MinValue + "\n"));
             Check("current at the 64-bit minimum: rejected without losing the reading", r != null && r.Percent == 64f && r.ChargeStatus == AndroidChargeStatus.Charging && !r.CurrentMicroamps.HasValue);
+
+            r = AdbTelemetry.ParseTelemetry(Fixtures.Telemetry("Pixel 7", 64, 2, 1000, "0F1E2D3C-4B5A-6978-8796-A5B4C3D2E1F0"));
+            Check("boot ID: read and normalised", r != null && r.BootId == "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0");
+            r = AdbTelemetry.ParseTelemetry(Fixtures.Read("charging.txt"));
+            Check("boot ID: absent from older output without losing the reading", r != null && r.BootId == null && r.Percent == 64f);
+            r = AdbTelemetry.ParseTelemetry(Fixtures.Telemetry("Pixel 7", 64, 2, 1000, "cat: /proc/sys/kernel/random/boot_id: Permission denied"));
+            Check("boot ID: error text is not an ID", r != null && r.BootId == null && r.Percent == 64f);
+            Check("telemetry command reads the boot ID", AdbTelemetry.TelemetryCommand.Contains("cat /proc/sys/kernel/random/boot_id"));
 
             Check("transport names: emulator, network and wireless are never USB",
                 AdbTransport.IsNonUsbName("emulator-5554") && AdbTransport.IsNonUsbName("192.168.1.20:5555")
@@ -637,13 +670,50 @@ namespace AndroidTests
             IReadOnlyList<AndroidDeviceSnapshot> list = h.Cycle(0);
             Check("ADB: all four readings", list.Count == 1 && list[0].Model == "Pixel 7" && list[0].Percent == 64f && list[0].StatusText == "Charging" && list[0].RateText == "+1114 mA" && list[0].Source == AndroidTelemetrySource.Adb);
 
-            // USB mode change: the phone re-enumerates with a new product ID and no ADB interface.
+            // USB debugging turned off: the phone re-enumerates with a new product ID and no ADB interface, so
+            // nothing can show that it is the same phone. It keeps its place, then starts a fresh history.
+            h.AdbPhone("LATER", "4EE7", 0, "Phone L", 50, 2, 500000);
             h.Unplug("PIXEL7");
             list = h.Cycle(2);
-            Check("mode change: readings clear while re-enumerating", list.Count == 1 && list[0].Reconnecting && !list[0].Percent.HasValue && !list[0].CurrentMilliamps.HasValue);
+            Check("mode change: readings clear while re-enumerating", list.Count == 2 && list[0].Reconnecting && !list[0].Percent.HasValue && !list[0].CurrentMilliamps.HasValue);
             h.WpdPhone("PIXEL7", "4EE1", 0, "Pixel 7", 63, PortableDeviceInfo.TypeGeneric);
             list = h.Cycle(2);
-            Check("mode change: same graph, basic readings, no duplicate", list.Count == 1 && list[0].Source == AndroidTelemetrySource.PortableDevice && list[0].Percent == 63f && list[0].StatusText == "USB debug off" && !list[0].CurrentMilliamps.HasValue && !list[0].ChargeStatus.HasValue);
+            Check("debugging off: nothing attributed until the phone is confirmed", Keys(list) == "Pixel 7,Phone L" && list[0].Reconnecting && !list[0].Percent.HasValue && h.Wpd.Calls.Count == 0);
+            list = h.Cycle(15);
+            Check("debugging off: unconfirmed, so same place, basic readings and a fresh history", Keys(list) == "Pixel 7,Phone L" && !list[0].Reconnecting && list[0].Source == AndroidTelemetrySource.PortableDevice && list[0].Percent == 63f && list[0].StatusText == "USB debug off" && !list[0].CurrentMilliamps.HasValue && !list[0].ChargeStatus.HasValue && !list[0].History.Any(v => v == 64f));
+
+            // USB mode change with debugging on: the same boot ID shows it is the same phone, so the graph keeps
+            // its place and its history. ADB may list the phone a poll after Windows does.
+            h = new Harness();
+            h.Timings.HistoryInterval = TimeSpan.FromSeconds(1);
+            UsbPhoneNode chargeOnly = h.AdbPhone("MODES", "4EE7", -10, "Pixel 7", 30, 2, 500000);
+            h.AdbPhone("LATER", "4EE7", -5, "Phone L", 50, 2, 500000);
+            h.Cycle(0);
+            h.Scanner.Nodes.Remove(chargeOnly);
+            h.Adb.Transports.RemoveAll(t => t.Serial == "MODES");
+            h.Cycle(2);
+            UsbPhoneNode fileTransfer = new UsbPhoneNode("USB\\VID_18D1&PID_4EE2\\MODES");
+            fileTransfer.HasAdbInterface = true;
+            fileTransfer.Description = "Pixel 7";
+            fileTransfer.ArrivalUtc = h.Now;
+            h.Scanner.Nodes.Add(fileTransfer);
+            h.Adb.Outputs["MODES"] = Fixtures.Telemetry("Pixel 7", 31, 2, 500000);
+            list = h.Cycle(2);
+            Check("mode change with ADB: reconnecting until ADB confirms the phone", Keys(list) == "Pixel 7,Phone L" && list[0].Reconnecting && !list[0].Percent.HasValue);
+            h.Adb.Transports.Add(new AdbTransport("MODES", "device", "Pixel_7"));
+            list = h.Cycle(2);
+            Check("mode change with ADB: the same boot ID keeps the place and the history", Keys(list) == "Pixel 7,Phone L" && !list[0].Reconnecting && list[0].Percent == 31f && list[0].History.First() == 30f && list[0].History.Last() == 31f);
+
+            // The ADB device list's model is not confirmed to come from this USB device, so it is never shown.
+            h = new Harness();
+            UsbPhoneNode listed = new UsbPhoneNode("USB\\VID_18D1&PID_4EE7\\LISTED");
+            listed.HasAdbInterface = true;
+            listed.Description = "Phone A";
+            listed.ArrivalUtc = h.Now;
+            h.Scanner.Nodes.Add(listed);
+            h.Adb.Transports.Add(new AdbTransport("LISTED", "device", "Phone_Z"));
+            list = h.Cycle(0);
+            Check("ADB device list model: not shown without a confirmed read", list.Count == 1 && list[0].Model == "Phone A" && list[0].StatusText == "ADB error");
 
             // Authorization delay with MTP available, then authorized.
             h = new Harness();
@@ -766,6 +836,7 @@ namespace AndroidTests
             h.WpdPhone("PTPPHONE", "4EE6", 0, "Pixel 7", 61, PortableDeviceInfo.TypeCamera);
             list = h.Cycle(2);
             Check("MTP to PTP: a known phone keeps its graph with basic readings", list.Count == 1 && list[0].Percent == 61f);
+            Check("WPD-only mode change: nothing shows it is the same phone, so the history starts again", list[0].History.Count == 1 && list[0].History[0] == 61f);
             h.Unplug("PTPPHONE");
             h.Cycle(2);
             h.Cycle(15);
@@ -902,6 +973,68 @@ namespace AndroidTests
             list = h.Cycle(2);
             Check("shared identity resolved: the survivor's graph starts fresh", list.Count == 1 && list[0].Percent == 80f && list[0].Model == "Phone B" && !list[0].History.Any(v => v == 30f));
 
+            // Another device with the same vendor and serial replaces the phone, between two scans or within the
+            // grace period: a new arrival, then a different boot ID, so a fresh graph in its own arrival position.
+            foreach (bool seenMissing in new[] { false, true })
+            {
+                h = new Harness();
+                h.Timings.HistoryInterval = TimeSpan.FromSeconds(1);
+                UsbPhoneNode replaced = h.AdbPhone("SWAPSERIAL", "4EE7", -20, "Phone A", 30, 2, 500000);
+                h.AdbPhone("MIDDLE", "4EE7", -10, "Phone M", 60, 2, 500000);
+                h.Cycle(0);
+                h.Cycle(2);
+                h.Scanner.Nodes.Remove(replaced);
+                if (seenMissing)
+                {
+                    h.Cycle(2);
+                }
+                UsbPhoneNode successor = new UsbPhoneNode(replaced.InstanceId);
+                successor.HasAdbInterface = true;
+                successor.Description = "Phone B";
+                successor.ArrivalUtc = h.Now.AddSeconds(1);
+                h.Scanner.Nodes.Add(successor);
+                h.Adb.Outputs["SWAPSERIAL"] = Fixtures.Telemetry("Phone B", 80, 2, 500000);
+                list = h.Cycle(2);
+                string variant = seenMissing ? "within the grace period" : "between scans";
+                Check("replaced " + variant + ": a fresh graph in its own position", Keys(list) == "Phone M,Phone B" && list[1].Percent == 80f && !list[1].History.Any(v => v == 30f));
+            }
+
+            // A reading with another boot ID on the same connection is another device's data, too.
+            h = new Harness();
+            h.Timings.HistoryInterval = TimeSpan.FromSeconds(1);
+            h.AdbPhone("SAMECONN", "4EE7", -10, "Phone A", 30, 2, 500000);
+            h.Cycle(0);
+            h.Adb.Outputs["SAMECONN"] = Fixtures.Telemetry("Phone B", 80, 2, 500000);
+            list = h.Cycle(2);
+            Check("different boot ID on one connection: the earlier history is dropped", list[0].Percent == 80f && list[0].Model == "Phone B" && !list[0].History.Any(v => v == 30f));
+
+            // A WPD read is routed by interface path. If the phone reconnects during the read, the reply belongs
+            // to the new connection and is not attributed to the old one.
+            h = new Harness();
+            h.Timings.HistoryInterval = TimeSpan.FromSeconds(1);
+            UsbPhoneNode wpdFirst = h.WpdPhone("WPDSWAP", "4EE1", -5, "Phone A", 45, PortableDeviceInfo.TypePhone);
+            h.Cycle(0);
+            Harness wpdSwapping = h;
+            h.Wpd.OnRead = path =>
+            {
+                UsbPhoneNode wpdSecond = new UsbPhoneNode(wpdFirst.InstanceId);
+                wpdSecond.Description = "Phone B";
+                wpdSecond.ArrivalUtc = wpdSwapping.Now.AddSeconds(1);
+                wpdSecond.PortableDevicePaths.Add(path);
+                wpdSwapping.Scanner.Nodes.Remove(wpdFirst);
+                wpdSwapping.Scanner.Nodes.Add(wpdSecond);
+                PortableDeviceInfo other = new PortableDeviceInfo();
+                other.Model = "Phone B";
+                other.PowerLevel = 99;
+                other.DeviceType = PortableDeviceInfo.TypePhone;
+                wpdSwapping.Wpd.Infos[path] = other;
+                wpdSwapping.Wpd.OnRead = null;
+            };
+            list = h.Cycle(2);
+            Check("WPD read across a reconnect: the reply is not attributed", list[0].Model == "Phone A" && list[0].Percent == 45f);
+            list = h.Cycle(2);
+            Check("WPD reconnect: the new connection starts a fresh history", list[0].Model == "Phone B" && list[0].Percent == 99f && !list[0].History.Any(v => v == 45f));
+
             // A read that finishes after the wait has ended is never applied, even if it finishes before
             // results are applied and so could bypass the identity confirmation.
             h = new Harness();
@@ -926,7 +1059,7 @@ namespace AndroidTests
             h.Scanner.OnScan = null;
             Check("read finishing after the wait: not applied", list.Count == 2 && list[0].Percent == 90f && !list[1].Percent.HasValue && list[1].StatusText == "ADB error");
 
-            // A failed confirmation scan counts as a failed ADB read, so stale status goes and WPD can step in.
+            // A failed confirmation scan counts as a failed read, so stale status goes and nothing unconfirmed is used.
             h = new Harness();
             UsbPhoneNode confirmNode = h.WpdPhone("CONFIRM", "4EE2", -5, "Pixel 7", 70, PortableDeviceInfo.TypePhone);
             confirmNode.HasAdbInterface = true;
@@ -946,8 +1079,10 @@ namespace AndroidTests
             list = h.Cycle(5);
             Check("failed confirmation scan: treated as a failed read", list[0].StatusText == "ADB error" && !list[0].ChargeStatus.HasValue && !list[0].CurrentMilliamps.HasValue && list[0].Percent == 64f);
             list = h.Cycle(5);
-            Check("failed confirmation scan: WPD fallback used meanwhile", list[0].Source == AndroidTelemetrySource.PortableDevice && list[0].Percent == 70f && list[0].StatusText == "ADB error");
+            Check("failed confirmation scan: an unconfirmed WPD reading is not used either", list[0].Source == AndroidTelemetrySource.None && list[0].Percent == 64f && list[0].StatusText == "ADB error" && h.Wpd.Calls.Values.Sum() == 1);
             h.Scanner.OnScan = null;
+            list = h.Cycle(5);
+            Check("confirmation scan recovered: full readings again", list[0].Source == AndroidTelemetrySource.Adb && list[0].Percent == 64f && list[0].StatusText == "Charging");
 
             // Discovery failures keep phones in place, but their readings still expire.
             h = new Harness();

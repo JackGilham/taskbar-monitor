@@ -19,6 +19,8 @@ namespace TaskbarMonitor.Android
         public TimeSpan AdbCommandTimeout { get; set; } = TimeSpan.FromSeconds(6);
         /// <summary>How long a vanished phone keeps its slot while it re-enumerates after a USB mode change.</summary>
         public TimeSpan ReconnectGrace { get; set; } = TimeSpan.FromSeconds(10);
+        /// <summary>How long a phone that arrives again may take to show over ADB that it is the same phone.</summary>
+        public TimeSpan ArrivalCheckTimeout { get; set; } = TimeSpan.FromSeconds(15);
         /// <summary>Readings older than this are cleared rather than shown.</summary>
         public TimeSpan ReadingLifetime { get; set; } = TimeSpan.FromSeconds(20);
         /// <summary>Spacing of the battery-percentage history samples.</summary>
@@ -74,7 +76,13 @@ namespace TaskbarMonitor.Android
             /// <summary>WPD classification reads that gave no device type since the last USB change.</summary>
             public int ClassifyAttempts;
             public string TelemetryModel;
-            public string AdbListModel;
+            /// <summary>The boot ID from the phone's last ADB reading: evidence of continuity after a new USB arrival.</summary>
+            public string BootId;
+            /// <summary>
+            /// Set when the USB identity arrives again and the earlier connection had a boot ID. Until an ADB
+            /// reading shows the same boot ID, nothing from the new connection is applied.
+            /// </summary>
+            public DateTime? ArrivalCheckSinceUtc;
             public AdbLinkState AdbState;
             public string AdbSerial;
             /// <summary>The last ADB read failed or did not finish in time.</summary>
@@ -109,11 +117,14 @@ namespace TaskbarMonitor.Android
             public string Key;
             /// <summary>The phone's <see cref="PhoneEntry.SourceKey"/> when the read started.</summary>
             public string SourceKey;
-            /// <summary>For ADB reads: the USB serial used to route the read and the USB device it was meant for.</summary>
+            /// <summary>For ADB reads: the USB serial used to route the read.</summary>
             public string Serial;
+            /// <summary>The USB device the read was meant for.</summary>
             public string InstanceId;
-            /// <summary>For ADB reads: Windows' last arrival time of that USB device, its connection generation.</summary>
+            /// <summary>Windows' last arrival time of that USB device, its connection generation.</summary>
             public DateTime? ArrivalUtc;
+            /// <summary>For WPD reads: the interface path used to route the read.</summary>
+            public string PortablePath;
             public Task<ReadResult> Task;
             /// <summary>
             /// The successful result, captured once when the wait ends. Null if the read failed, was late,
@@ -248,9 +259,10 @@ namespace TaskbarMonitor.Android
             {
                 ApplyScan(nodes, nowUtc);
                 UpdateAdbStates(nowUtc);
+                EndOverdueArrivalChecks(nowUtc);
                 List<ReadJob> jobs = StartJobs(VisibleEntries());
                 WaitForJobs(jobs);
-                ConfirmAdbResults(jobs);
+                ConfirmResults(jobs);
                 ApplyResults(jobs, nowUtc);
             }
             ExpireReadings(nowUtc);
@@ -320,8 +332,12 @@ namespace TaskbarMonitor.Android
                     };
                     entries.Add(pair.Key, entry);
                 }
-                bool usbChanged = entry.Node != null && !string.Equals(entry.Node.InstanceId, node.InstanceId, StringComparison.OrdinalIgnoreCase);
-                if (entry.Classification != PhoneClass.Phone && (usbChanged || entry.MissingSinceUtc.HasValue))
+                // A USB mode change, a reconnect within the grace period, or another device with this identity.
+                bool newArrival = entry.Node != null
+                    && (entry.MissingSinceUtc.HasValue
+                        || !string.Equals(entry.Node.InstanceId, node.InstanceId, StringComparison.OrdinalIgnoreCase)
+                        || entry.Node.ArrivalUtc != node.ArrivalUtc);
+                if (newArrival && entry.Classification != PhoneClass.Phone)
                 {
                     // A reconnect or a USB mode change (for example Photo to File transfer) can reveal a
                     // phone that earlier reads rejected, so it is checked again with a fresh budget.
@@ -329,6 +345,10 @@ namespace TaskbarMonitor.Android
                     entry.ClassifyAttempts = 0;
                 }
                 entry.Node = node;
+                if (newArrival)
+                {
+                    BeginArrivalCheck(entry, nowUtc);
+                }
                 entry.MergedDuplicate = pair.Value.Count > 1;
                 entry.SerialConflict = node.Serial != null && keysBySerial[node.Serial].Count > 1;
                 entry.MissingSinceUtc = null;
@@ -411,11 +431,8 @@ namespace TaskbarMonitor.Android
                     }
                     else
                     {
+                        // The list's model is not used: it is not confirmed to come from this USB device.
                         AdbTransport match = matches[0];
-                        if (!string.IsNullOrWhiteSpace(match.Model))
-                        {
-                            entry.AdbListModel = match.Model;
-                        }
                         switch (match.State)
                         {
                             case "device":
@@ -431,6 +448,58 @@ namespace TaskbarMonitor.Android
                         }
                     }
                 }
+            }
+        }
+
+        /// <summary>
+        /// The phone keeps its slot, because the order must survive a USB mode change, but what was recorded
+        /// belongs to the earlier connection: Windows cannot tell a mode change from another device with the
+        /// same vendor and serial. It is kept only if the next ADB reading shows the same boot ID.
+        /// </summary>
+        void BeginArrivalCheck(PhoneEntry entry, DateTime nowUtc)
+        {
+            entry.ClearReadings();
+            entry.SourceKey = NoSource;
+            entry.AdbFailing = false;
+            if (entry.BootId == null)
+            {
+                // Nothing could show continuity, so the history starts again.
+                StartFresh(entry, false, nowUtc);
+            }
+            else if (!entry.ArrivalCheckSinceUtc.HasValue)
+            {
+                entry.ArrivalCheckSinceUtc = nowUtc;
+            }
+        }
+
+        /// <summary>No ADB reading confirmed the phone in time (for example, USB debugging was turned off).</summary>
+        void EndOverdueArrivalChecks(DateTime nowUtc)
+        {
+            foreach (PhoneEntry entry in entries.Values)
+            {
+                if (entry.ArrivalCheckSinceUtc.HasValue && nowUtc - entry.ArrivalCheckSinceUtc.Value >= timings.ArrivalCheckTimeout)
+                {
+                    StartFresh(entry, false, nowUtc);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Drops everything recorded for the earlier connection. A device shown to be different by its boot
+        /// ID is a new connection, so it also moves to its own arrival position.
+        /// </summary>
+        void StartFresh(PhoneEntry entry, bool newConnection, DateTime nowUtc)
+        {
+            entry.ClearReadings();
+            entry.History.Clear();
+            entry.NextHistoryUtc = DateTime.MinValue;
+            entry.TelemetryModel = null;
+            entry.BootId = null;
+            entry.ArrivalCheckSinceUtc = null;
+            if (newConnection)
+            {
+                entry.ArrivalUtc = entry.Node.ArrivalUtc ?? nowUtc;
+                entry.Ordinal = ++nextOrdinal;
             }
         }
 
@@ -463,7 +532,15 @@ namespace TaskbarMonitor.Android
                     entry.SourceKey = sourceKey;
                     entry.AdbFailing = false;
                 }
-                if (entry.AdbState == AdbLinkState.Online)
+                if (entry.ArrivalCheckSinceUtc.HasValue)
+                {
+                    // Only an ADB reading can show that this is the same phone; nothing else is applied meanwhile.
+                    if (entry.AdbState == AdbLinkState.Online)
+                    {
+                        AddJob(jobs, JobKind.Adb, entry, sourceKey, sourceKey, entry.AdbSerial, null);
+                    }
+                }
+                else if (entry.AdbState == AdbLinkState.Online)
                 {
                     AddJob(jobs, JobKind.Adb, entry, sourceKey, sourceKey, entry.AdbSerial, null);
                     if (entry.AdbFailing && portableKey != null)
@@ -550,20 +627,21 @@ namespace TaskbarMonitor.Android
                 Serial = serial,
                 InstanceId = entry.Node.InstanceId,
                 ArrivalUtc = entry.Node.ArrivalUtc,
+                PortablePath = portablePath,
                 Task = task
             });
         }
 
         /// <summary>
-        /// ADB routes a read by serial alone. If the phone is replaced by another device with the same
-        /// serial between discovery and the read, the result belongs to that device. A fresh scan after the
-        /// wait keeps a captured ADB result only if exactly the same USB device still has that serial.
-        /// Otherwise, including when the scan fails, the read counts as failed: only the recent percentage
-        /// survives and the WPD fallback becomes eligible.
+        /// A read is routed by serial (ADB) or by interface path (WPD), not by USB connection. If the phone is
+        /// replaced by another device with the same serial or path, or reconnects, between discovery and the
+        /// read, the result belongs to the new connection. A fresh scan after the wait keeps a captured result
+        /// only if exactly the same USB connection is still there. Otherwise, including when the scan fails,
+        /// the read counts as failed.
         /// </summary>
-        void ConfirmAdbResults(List<ReadJob> jobs)
+        void ConfirmResults(List<ReadJob> jobs)
         {
-            List<ReadJob> succeeded = jobs.Where(j => j.Kind == JobKind.Adb && j.Outcome != null).ToList();
+            List<ReadJob> succeeded = jobs.Where(j => j.Outcome != null).ToList();
             if (succeeded.Count == 0)
             {
                 return;
@@ -579,12 +657,36 @@ namespace TaskbarMonitor.Android
             }
             foreach (ReadJob job in succeeded)
             {
-                if (!IsSameAdbDevice(after, job))
+                bool confirmed = job.Kind == JobKind.Adb ? IsSameAdbDevice(after, job) : IsSamePortableDevice(after, job);
+                if (!confirmed)
                 {
-                    Debug.WriteLine("ADB result for " + job.Key + " dropped: its USB device could not be confirmed.");
+                    Debug.WriteLine("Android result for " + job.Key + " dropped: its USB device could not be confirmed.");
                     job.Outcome = null;
                 }
             }
+        }
+
+        static bool IsSamePortableDevice(IList<UsbPhoneNode> nodes, ReadJob job)
+        {
+            if (nodes == null)
+            {
+                return false;
+            }
+            List<UsbPhoneNode> owners = nodes
+                .Where(n => n.PortableDevicePaths.Contains(job.PortablePath, StringComparer.OrdinalIgnoreCase))
+                .ToList();
+            return owners.Count == 1 && IsSameConnection(owners[0], job);
+        }
+
+        /// <summary>
+        /// The same device, connected throughout: a disconnect and reconnect during the read gives it a new
+        /// arrival time, even with the same instance ID. Without an arrival time, continuity cannot be shown.
+        /// </summary>
+        static bool IsSameConnection(UsbPhoneNode node, ReadJob job)
+        {
+            return string.Equals(node.InstanceId, job.InstanceId, StringComparison.OrdinalIgnoreCase)
+                && job.ArrivalUtc.HasValue
+                && node.ArrivalUtc == job.ArrivalUtc;
         }
 
         static bool IsSameAdbDevice(IList<UsbPhoneNode> nodes, ReadJob job)
@@ -596,16 +698,11 @@ namespace TaskbarMonitor.Android
             List<UsbPhoneNode> sameSerial = nodes
                 .Where(n => string.Equals(n.Serial, job.Serial, StringComparison.OrdinalIgnoreCase))
                 .ToList();
-            // The same device, connected throughout: a disconnect and reconnect during the read gives it a new
-            // arrival time, even with the same instance ID. A second device with the serial present at the
-            // same time is refused by the ADB server ("more than one device"), so a swap must disconnect the
-            // original phone, and the arrival time shows that. Without an arrival time, continuity cannot be
-            // shown, so the result is not used.
+            // A second device with the serial present at the same time is refused by the ADB server ("more
+            // than one device"), so a swap must disconnect the original phone, and the arrival time shows that.
             return sameSerial.Count == 1
                 && sameSerial[0].HasAdbInterface
-                && string.Equals(sameSerial[0].InstanceId, job.InstanceId, StringComparison.OrdinalIgnoreCase)
-                && job.ArrivalUtc.HasValue
-                && sameSerial[0].ArrivalUtc == job.ArrivalUtc;
+                && IsSameConnection(sameSerial[0], job);
         }
 
         AdbBatteryReading ReadAdb(string serial)
@@ -665,6 +762,7 @@ namespace TaskbarMonitor.Android
                         entry.AdbFailing = result == null;
                         if (result != null)
                         {
+                            CheckContinuity(entry, result.Adb.BootId, nowUtc);
                             ApplyAdbReading(entry, result.Adb, nowUtc);
                             fullReadings.Add(entry.Key);
                         }
@@ -715,6 +813,24 @@ namespace TaskbarMonitor.Android
             }
         }
 
+        /// <summary>
+        /// A confirmed ADB reading carries the phone's boot ID. The same ID ends an arrival check. A different
+        /// one means another device (or a restart), so nothing recorded before is kept. While checking, a
+        /// reading without an ID cannot show continuity either.
+        /// </summary>
+        void CheckContinuity(PhoneEntry entry, string bootId, DateTime nowUtc)
+        {
+            bool checking = entry.ArrivalCheckSinceUtc.HasValue;
+            if (bootId != null && string.Equals(bootId, entry.BootId, StringComparison.OrdinalIgnoreCase))
+            {
+                entry.ArrivalCheckSinceUtc = null;
+            }
+            else if (checking || (bootId != null && entry.BootId != null))
+            {
+                StartFresh(entry, bootId != null, nowUtc);
+            }
+        }
+
         void MarkPhone(PhoneEntry entry)
         {
             entry.Classification = PhoneClass.Phone;
@@ -733,6 +849,10 @@ namespace TaskbarMonitor.Android
             if (!string.IsNullOrWhiteSpace(reading.Model))
             {
                 entry.TelemetryModel = reading.Model;
+            }
+            if (reading.BootId != null)
+            {
+                entry.BootId = reading.BootId;
             }
         }
 
@@ -814,7 +934,7 @@ namespace TaskbarMonitor.Android
             foreach (PhoneEntry entry in visible)
             {
                 AndroidTelemetrySource source = entry.ReadingUtc.HasValue ? entry.ReadingKind : AndroidTelemetrySource.None;
-                string model = entry.TelemetryModel ?? entry.AdbListModel ?? entry.Node.Description;
+                string model = entry.TelemetryModel ?? entry.Node.Description;
                 result.Add(new AndroidDeviceSnapshot(
                     entry.Key,
                     model,
@@ -824,7 +944,7 @@ namespace TaskbarMonitor.Android
                     entry.ChargeStatus,
                     entry.CurrentMilliamps,
                     entry.Simulated,
-                    entry.MissingSinceUtc.HasValue,
+                    entry.MissingSinceUtc.HasValue || entry.ArrivalCheckSinceUtc.HasValue,
                     entry.History));
             }
             return result;
