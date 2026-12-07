@@ -863,6 +863,45 @@ namespace AndroidTests
             list = h.Cycle(5);
             Check("phone swapped during a read: the other device's reading is dropped", h.Adb.Calls("SHARED1") == 2 && list[0].Model == "Phone A" && list[0].Percent == 40f);
 
+            // The phone disconnects and the same USB device ID reconnects during the read (A, then B, then A
+            // again): the instance ID matches, but the arrival time shows a new connection, so the reply is dropped.
+            h = new Harness();
+            UsbPhoneNode firstConnection = h.AdbPhone("ABA", "4EE7", -5, "Phone A", 40, 2, 500000);
+            h.Cycle(0);
+            h.Adb.Outputs["ABA"] = Fixtures.Telemetry("Phone Z", 99, 3, -100000);
+            Harness reconnecting = h;
+            h.Adb.OnExec = serial =>
+            {
+                UsbPhoneNode secondConnection = new UsbPhoneNode(firstConnection.InstanceId);
+                secondConnection.HasAdbInterface = true;
+                secondConnection.Description = "Phone A";
+                secondConnection.ArrivalUtc = reconnecting.Now.AddSeconds(3);
+                reconnecting.Scanner.Nodes.Remove(firstConnection);
+                reconnecting.Scanner.Nodes.Add(secondConnection);
+                reconnecting.Adb.OnExec = null;
+            };
+            list = h.Cycle(5);
+            Check("reconnected during a read: the reply is not attributed", list[0].Model == "Phone A" && list[0].Percent == 40f && list[0].StatusText == "ADB error");
+
+            // Two devices share an identity (same vendor and serial), then one leaves: the survivor starts a
+            // fresh graph with none of the earlier device's history or model.
+            h = new Harness();
+            h.Timings.HistoryInterval = TimeSpan.FromSeconds(1);
+            UsbPhoneNode dupA = h.AdbPhone("DUPSERIAL", "4EE7", -10, "Phone A", 30, 2, 500000);
+            h.Cycle(0);
+            h.Cycle(2);
+            UsbPhoneNode dupB = new UsbPhoneNode("USB\\VID_18D1&PID_4EE1\\DUPSERIAL");
+            dupB.HasAdbInterface = true;
+            dupB.Description = "Phone B";
+            dupB.ArrivalUtc = h.Now;
+            h.Scanner.Nodes.Add(dupB);
+            list = h.Cycle(2);
+            Check("shared identity: one graph without the earlier device's history", list.Count == 1 && !list[0].Percent.HasValue && !list[0].History.Any(v => v == 30f) && list[0].Model != "Phone A");
+            h.Scanner.Nodes.Remove(dupA);
+            h.Adb.Outputs["DUPSERIAL"] = Fixtures.Telemetry("Phone B", 80, 2, 500000);
+            list = h.Cycle(2);
+            Check("shared identity resolved: the survivor's graph starts fresh", list.Count == 1 && list[0].Percent == 80f && list[0].Model == "Phone B" && !list[0].History.Any(v => v == 30f));
+
             // A read that finishes after the wait has ended is never applied, even if it finishes before
             // results are applied and so could bypass the identity confirmation.
             h = new Harness();

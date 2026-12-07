@@ -112,6 +112,8 @@ namespace TaskbarMonitor.Android
             /// <summary>For ADB reads: the USB serial used to route the read and the USB device it was meant for.</summary>
             public string Serial;
             public string InstanceId;
+            /// <summary>For ADB reads: Windows' last arrival time of that USB device, its connection generation.</summary>
+            public DateTime? ArrivalUtc;
             public Task<ReadResult> Task;
             /// <summary>
             /// The successful result, captured once when the wait ends. Null if the read failed, was late,
@@ -297,6 +299,13 @@ namespace TaskbarMonitor.Android
                     && nowUtc - entry.MissingSinceUtc.Value >= timings.ReconnectGrace)
                 {
                     // Gone for longer than the grace period: a new connection, even if no scan saw the gap end.
+                    entries.Remove(pair.Key);
+                    entry = null;
+                }
+                if (entry != null && entry.MergedDuplicate != pair.Value.Count > 1)
+                {
+                    // A second device with this identity arrived, or one of two has left. Nothing recorded so
+                    // far (history, model, readings) can be attributed to the device or devices now present.
                     entries.Remove(pair.Key);
                     entry = null;
                 }
@@ -533,7 +542,16 @@ namespace TaskbarMonitor.Android
                     }
                 }
             });
-            jobs.Add(new ReadJob { Kind = kind, Key = entry.Key, SourceKey = sourceKey, Serial = serial, InstanceId = entry.Node.InstanceId, Task = task });
+            jobs.Add(new ReadJob
+            {
+                Kind = kind,
+                Key = entry.Key,
+                SourceKey = sourceKey,
+                Serial = serial,
+                InstanceId = entry.Node.InstanceId,
+                ArrivalUtc = entry.Node.ArrivalUtc,
+                Task = task
+            });
         }
 
         /// <summary>
@@ -578,9 +596,16 @@ namespace TaskbarMonitor.Android
             List<UsbPhoneNode> sameSerial = nodes
                 .Where(n => string.Equals(n.Serial, job.Serial, StringComparison.OrdinalIgnoreCase))
                 .ToList();
+            // The same device, connected throughout: a disconnect and reconnect during the read gives it a new
+            // arrival time, even with the same instance ID. A second device with the serial present at the
+            // same time is refused by the ADB server ("more than one device"), so a swap must disconnect the
+            // original phone, and the arrival time shows that. Without an arrival time, continuity cannot be
+            // shown, so the result is not used.
             return sameSerial.Count == 1
                 && sameSerial[0].HasAdbInterface
-                && string.Equals(sameSerial[0].InstanceId, job.InstanceId, StringComparison.OrdinalIgnoreCase);
+                && string.Equals(sameSerial[0].InstanceId, job.InstanceId, StringComparison.OrdinalIgnoreCase)
+                && job.ArrivalUtc.HasValue
+                && sameSerial[0].ArrivalUtc == job.ArrivalUtc;
         }
 
         AdbBatteryReading ReadAdb(string serial)

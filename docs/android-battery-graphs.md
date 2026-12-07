@@ -71,9 +71,10 @@ results cannot move to another phone after a server restart. Emulator, network
 and wireless transport names are never matched to a USB phone. On Windows, the
 server's device list does not say which transports are USB, so this relies on
 those names. Because ADB routes a read by serial alone, the USB devices are
-listed again once the reads end, and a result is used only if the same USB
-device still has that serial. A read that finishes after the 8-second deadline
-is never used. One shell command per read returns the model,
+listed again once the reads end. A result is used only if the same USB device,
+with the same Windows arrival time, still has that serial. A disconnect and
+reconnect during the read therefore discards it, as does a missing arrival time.
+A read that finishes after the 8-second deadline is never used. One shell command per read returns the model,
 `dumpsys battery`, `cmd battery get current_now` and
 `/sys/class/power_supply/battery/current_now`.
 
@@ -145,7 +146,8 @@ Older configuration files without these fields use the defaults.
   It cannot be matched to ADB, so it gets basic readings only, and it returns as
   the newest phone if moved to another USB port.
 - Two connected devices with the same vendor ID and serial share one graph with
-  no readings. Two devices from different vendors with the same serial each
+  no readings. When one of them leaves, the other starts a fresh graph without
+  the shared graph's history. Two devices from different vendors with the same serial each
   get a graph, with WPD readings only.
 - A phone that takes longer than 10 seconds to re-enumerate after a USB mode
   change is treated as disconnected and returns as the newest phone.
