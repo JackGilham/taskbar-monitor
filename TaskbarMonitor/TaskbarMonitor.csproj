@@ -61,6 +61,13 @@
     <Reference Include="System.Xml" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="Android\AdbServerClient.cs" />
+    <Compile Include="Android\AdbTelemetry.cs" />
+    <Compile Include="Android\AndroidCollector.cs" />
+    <Compile Include="Android\AndroidDeviceSnapshot.cs" />
+    <Compile Include="Android\AndroidGraphRenderer.cs" />
+    <Compile Include="Android\PortableDeviceProbe.cs" />
+    <Compile Include="Android\UsbPhoneScanner.cs" />
     <Compile Include="MonitorIdentity.cs" />
     <Compile Include="BLL\Win32.cs" />
     <Compile Include="BLL\Win32Api.cs" />

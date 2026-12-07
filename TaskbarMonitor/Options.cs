@@ -32,12 +32,23 @@ namespace TaskbarMonitor
         /// <summary>LibreHardwareMonitor web server endpoint used by the CPU TEMP counter.</summary>
         public string LibreHardwareMonitorUrl { get; set; } = DefaultLibreHardwareMonitorUrl;
 
+        /// <summary>Show a battery graph for each USB-connected Android phone (Windows 11 app).</summary>
+        public bool AndroidGraphsEnabled { get; set; } = true;
+
+        /// <summary>
+        /// Optional full path to Platform-Tools adb.exe, used only to start an ADB server when none is
+        /// running. Empty searches ANDROID_HOME, ANDROID_SDK_ROOT, the Android Studio SDK folder and PATH.
+        /// </summary>
+        public string AdbPath { get; set; } = "";
+
         public void CopyTo(Options opt)
         {
             opt.HistorySize = this.HistorySize;
             opt.PollTime = this.PollTime;
             opt.ThemeType = this.ThemeType;
             opt.LibreHardwareMonitorUrl = this.LibreHardwareMonitorUrl;
+            opt.AndroidGraphsEnabled = this.AndroidGraphsEnabled;
+            opt.AdbPath = this.AdbPath;
             if(opt.CounterOptions == null)
                 opt.CounterOptions = new Dictionary<string, CounterOptions>();
             

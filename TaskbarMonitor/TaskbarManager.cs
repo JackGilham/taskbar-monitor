@@ -41,6 +41,7 @@ namespace TaskbarMonitor
         Dictionary<string, string> monitorIdentities = new Dictionary<string, string>();
         bool reconciling;
         bool disposed;
+        Android.AndroidCollector androidCollector;
 
         public SystemWatcherControl MainControl
         {
@@ -75,6 +76,53 @@ namespace TaskbarMonitor
                 UpdatePosition(item, true);                
                 
             }
+        }
+
+        /// <summary>
+        /// Gives every current and future taskbar control the process-wide Android collector. The host
+        /// owns the collector's lifetime.
+        /// </summary>
+        public void AttachAndroidCollector(Android.AndroidCollector collector)
+        {
+            androidCollector = collector;
+            foreach (var taskbar in TaskbarList)
+            {
+                if (taskbar.TaskbarMonitorControl != null && !taskbar.TaskbarMonitorControl.IsDisposed)
+                {
+                    taskbar.TaskbarMonitorControl.AttachAndroidCollector(collector);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Keeps the control within the half of the taskbar on its side, leaving the other half and the
+        /// notification area or clock to the shell. Android graphs that do not fit are not shown.
+        /// </summary>
+        internal static int AvailableControlWidth(Rectangle taskbarRect, Rectangle trayRect, MonitorOptions.DisplayPosition position)
+        {
+            if (taskbarRect.Width <= 0)
+            {
+                return -1;
+            }
+            int reserved = position == MonitorOptions.DisplayPosition.RIGHT ? trayRect.Width : 0;
+            return Math.Max(0, taskbarRect.Width / 2 - reserved);
+        }
+
+        private void OnControlSizeChanged(Taskbar taskbar)
+        {
+            var control = taskbar.TaskbarMonitorControl;
+            if (control == null || control.IsDisposed || !control.IsHandleCreated)
+            {
+                return;
+            }
+            // Raised from AdjustControlSize, possibly during painting; reposition afterwards.
+            control.BeginInvoke((MethodInvoker)delegate
+            {
+                if (TaskbarList.Contains(taskbar) && taskbar.TaskbarMonitorControl == control && !control.IsDisposed)
+                {
+                    UpdatePosition(taskbar, true);
+                }
+            });
         }
 
         public void UpdateAllPositions()
@@ -121,6 +169,16 @@ namespace TaskbarMonitor
               
             MonitorOptions mopt = GetOptionsForTaskbar(taskbar);
             bool visible = this.Monitor.Options.EnableOnAllMonitors || mopt.Enabled;
+            int available = AvailableControlWidth(rect, offset, mopt.Position);
+            if (taskbar.TaskbarMonitorControl.AvailableWidth != available)
+            {
+                // May resize the control, so it happens before the position is calculated.
+                taskbar.TaskbarMonitorControl.Invoke((MethodInvoker)delegate
+                {
+                    taskbar.TaskbarMonitorControl.SetAvailableWidth(available);
+                });
+                force = true;
+            }
             int left = mopt.Position == MonitorOptions.DisplayPosition.RIGHT
                 ? rect.Width - taskbar.TaskbarMonitorControl.Width - offset.Width
                 : 0;
@@ -294,6 +352,11 @@ namespace TaskbarMonitor
 
             var taskbarMonitorControl = new SystemWatcherControl(this.Monitor);
             tb.TaskbarMonitorControl = taskbarMonitorControl;
+            taskbarMonitorControl.OnChangeSize += size => OnControlSizeChanged(tb);
+            if (androidCollector != null)
+            {
+                taskbarMonitorControl.AttachAndroidCollector(androidCollector);
+            }
             taskbarMonitorControl.Name = "taskbarMonitorFor" + taskbarArea.Handle;
             // taskbarMonitorControl.Left = rect.Width - taskbarMonitorControl.Width - rectTray.Width;
 

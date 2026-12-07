@@ -19,6 +19,7 @@ namespace TaskbarMonitorWindows11
         private static extern bool SetProcessDPIAware();
 
         private static TaskbarManager taskbarManager;
+        private static TaskbarMonitor.Android.AndroidCollector androidCollector;
         private static TaskbarMonitorApplicationContext ctx;
         private static Mutex singleInstanceMutex;
         private static bool isMutexOwner = false;
@@ -64,7 +65,12 @@ namespace TaskbarMonitorWindows11
                 Application.ThreadException += Application_ThreadException;
 #endif
                 
-                taskbarManager = TaskbarManager.GetInstance();                
+                taskbarManager = TaskbarManager.GetInstance();
+                // One Android collector for the process; every taskbar control paints its snapshots.
+                TaskbarManager manager = taskbarManager;
+                androidCollector = TaskbarMonitor.Android.AndroidCollector.CreateDefault(() => manager.Monitor.Options);
+                taskbarManager.AttachAndroidCollector(androidCollector);
+                androidCollector.Start();
                 taskbarManager.AddControlsToTaskbars();
 
                 AppDomain.CurrentDomain.ProcessExit += new EventHandler(CurrentDomain_ProcessExit);
@@ -82,6 +88,7 @@ namespace TaskbarMonitorWindows11
             finally 
             { 
                 try { taskbarManager.Dispose(); } catch { }
+                try { androidCollector?.Dispose(); } catch { }
                 if (singleInstanceMutex != null && isMutexOwner)
                 {
                     try { singleInstanceMutex.ReleaseMutex(); } catch { }

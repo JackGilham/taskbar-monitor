@@ -72,6 +72,22 @@ namespace TaskbarMonitor
 
         Deskband AssociatedDeskband = null;
 
+        // Android battery graphs follow the stock graphs. The collector is process-wide; this control only
+        // paints its published snapshots.
+        Android.AndroidCollector androidCollector;
+        // Width the taskbar can give this control; negative means unknown, so no limit is applied.
+        int availableWidth = -1;
+        // Plot width for the current fonts and DPI; 0 means it must be measured again.
+        int androidPlotWidth = 0;
+        // Android graph slots reserved by the last AdjustControlSize; OnPaint never paints more than this.
+        int androidSlots = 0;
+
+        /// <summary>Width the taskbar can give this control, or a negative value when unknown.</summary>
+        public int AvailableWidth
+        {
+            get { return availableWidth; }
+        }
+
         public SystemWatcherControl(Monitor monitor, bool verticalMode = false, Deskband associatedDeskband = null)//CSDeskBand.CSDeskBandWin w, 
         {
             this.VerticalTaskbarMode = verticalMode;
@@ -119,8 +135,89 @@ namespace TaskbarMonitor
         {
             if(Monitor != null)
                 Monitor.OnMonitorUpdated -= Monitor_OnMonitorUpdated;
+            if (androidCollector != null)
+            {
+                androidCollector.Updated -= AndroidCollector_Updated;
+                androidCollector = null;
+            }
             if(BLL.WindowsInformation.IsWindows11())
                 StopMousePolling();
+        }
+
+        /// <summary>Shows a battery graph for each phone the collector publishes, after the stock graphs.</summary>
+        public void AttachAndroidCollector(Android.AndroidCollector collector)
+        {
+            if (androidCollector == collector)
+                return;
+            if (androidCollector != null)
+                androidCollector.Updated -= AndroidCollector_Updated;
+            androidCollector = collector;
+            if (androidCollector != null)
+                androidCollector.Updated += AndroidCollector_Updated;
+            AdjustControlSize();
+            this.Invalidate();
+        }
+
+        /// <summary>Limits the control's width; Android graphs that do not fit are not shown, newest first.</summary>
+        public void SetAvailableWidth(int width)
+        {
+            int normalized = width < 0 ? -1 : width;
+            if (availableWidth == normalized)
+                return;
+            availableWidth = normalized;
+            AdjustControlSize();
+            this.Invalidate();
+        }
+
+        // Raised on the collector thread.
+        private void AndroidCollector_Updated(object sender, EventArgs e)
+        {
+            if (this.IsDisposed || !this.IsHandleCreated)
+                return;
+            try
+            {
+                this.BeginInvoke(new MethodInvoker(OnAndroidSnapshotsChanged));
+            }
+            catch (InvalidOperationException)
+            {
+                // The window handle was destroyed after the check; reconciliation recreates the control.
+            }
+        }
+
+        private void OnAndroidSnapshotsChanged()
+        {
+            if (this.IsDisposed)
+                return;
+            AdjustControlSize();
+            this.Invalidate();
+        }
+
+        private IReadOnlyList<Android.AndroidDeviceSnapshot> AndroidSnapshots()
+        {
+            if (androidCollector == null || PreviewMode || VerticalTaskbarMode || Options == null || !Options.AndroidGraphsEnabled)
+                return new Android.AndroidDeviceSnapshot[0];
+            return androidCollector.Snapshots;
+        }
+
+        private int AndroidPlotWidth()
+        {
+            if (androidPlotWidth <= 0)
+            {
+                if (!this.IsHandleCreated || fontCounter == null)
+                    return Math.Max(1, Options.HistorySize);
+                using (Graphics graphics = this.CreateGraphics())
+                {
+                    graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.SingleBitPerPixelGridFit;
+                    androidPlotWidth = Android.AndroidGraphRenderer.MeasurePlotWidth(graphics, fontCounter, Options.HistorySize);
+                }
+            }
+            return androidPlotWidth;
+        }
+
+        /// <summary>Width of the stock graphs; Android graphs start here in sizing and painting.</summary>
+        private int StockGraphsWidth()
+        {
+            return (Options.HistorySize + 10) * CountersCount;
         }
 
         private void Monitor_OnMonitorUpdated()
@@ -235,6 +332,7 @@ namespace TaskbarMonitor
 
             fontTitle = new Font(defaultTheme.TitleFont, defaultTheme.TitleSize, defaultTheme.TitleFontStyle);
             fontCounter = new Font(defaultTheme.CurrentValueFont, defaultTheme.CurrentValueSize, defaultTheme.CurrentValueFontStyle);
+            androidPlotWidth = 0;
 
             if (!PreviewMode)
             {
@@ -319,6 +417,18 @@ namespace TaskbarMonitor
             int counterSize = (Options.HistorySize + 10);
             int controlWidth = counterSize * CountersCount;
             int controlHeight = minimumHeight;
+
+            androidSlots = 0;
+            var phones = AndroidSnapshots();
+            if (!VerticalTaskbarMode && phones.Count > 0)
+            {
+                int plotWidth = AndroidPlotWidth();
+                int? remaining = null;
+                if (availableWidth >= 0)
+                    remaining = Math.Max(0, availableWidth - controlWidth);
+                androidSlots = Android.AndroidGraphRenderer.FittingCount(phones.Count, plotWidth, remaining);
+                controlWidth += androidSlots * Android.AndroidGraphRenderer.SlotWidth(plotWidth);
+            }
 
             if (VerticalTaskbarMode && taskbarWidth < controlWidth)
             {
@@ -550,12 +660,31 @@ namespace TaskbarMonitor
                     }
 
                 }
+
+                PaintAndroidGraphs(formGraphics, maximumHeight);
             }
 
             AdjustControlSize();
             base.OnPaint(e);
         }
          
+        private void PaintAndroidGraphs(Graphics graphics, int height)
+        {
+            if (androidSlots <= 0)
+                return;
+            var phones = AndroidSnapshots();
+            int count = Math.Min(phones.Count, androidSlots);
+            if (count == 0)
+                return;
+            int plotWidth = AndroidPlotWidth();
+            int x = StockGraphsWidth();
+            for (int i = 0; i < count; i++)
+            {
+                Android.AndroidGraphRenderer.Draw(graphics, x, 0, plotWidth, height, phones[i], defaultTheme, fontCounter, fontTitle, mouseOver);
+                x += Android.AndroidGraphRenderer.SlotWidth(plotWidth);
+            }
+        }
+
         private void drawGraph(System.Drawing.Graphics formGraphics, int x, int y, int maxH, bool invertido, TaskbarMonitor.Counters.CounterInfo info, GraphTheme theme, CounterOptions opt)
         {
             if (info.MaximumValue == 0) return;

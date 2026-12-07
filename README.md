@@ -9,6 +9,10 @@ for the source history, setup, build and validation commands, and upgrade guidan
 The fork also preserves per-screen selections across display-name changes and
 retries taskbar attachment during startup. See [monitor selection](docs/monitor-selection.md).
 
+It also shows a battery graph for each Android phone connected over USB, up to
+five phones, with the model, percentage, charging status and charge rate. See
+[Android battery graphs](docs/android-battery-graphs.md).
+
 DeskBand with monitoring charts (CPU and memory) for Windows
 
 This app shows some cool graphs displaying CPU and memory usage on the taskbar (as a Desk Band).
