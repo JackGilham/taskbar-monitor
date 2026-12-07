@@ -1,0 +1,7 @@
+@TM-MODEL
+Pixel 7
+@TM-BATTERY
+Can't find service: battery
+@TM-CMD-CURRENT
+@TM-SYSFS-CURRENT
+@TM-END

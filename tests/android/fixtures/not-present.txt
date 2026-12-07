@@ -1,0 +1,30 @@
+@TM-MODEL
+Pixel 7
+@TM-BATTERY
+Current Battery Service state:
+  AC powered: false
+  USB powered: true
+  Wireless powered: false
+  Dock powered: false
+  Max charging current: 3000000
+ Time when the latest updated value of the Max charging current was sent via battery changed broadcast: +12m3s120ms
+  Max charging voltage: 5000000
+  Charge counter: 2849000
+  status: 2
+  health: 2
+  present: false
+  level: 64
+  scale: 100
+  voltage: 4213
+ Time when the latest updated value of the voltage was sent via battery changed broadcast: +1m2s
+ The last voltage value sent via the battery changed broadcast: 4210
+  temperature: 301
+  technology: Li-ion
+  Charging state: 2
+  Charging policy: 1
+  Capacity level: 3
+@TM-CMD-CURRENT
+1000
+@TM-SYSFS-CURRENT
+1000
+@TM-END
