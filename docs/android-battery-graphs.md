@@ -8,10 +8,12 @@ appear on every enabled horizontal taskbar.
 
 Each graph shows:
 
-- a 0–100 battery percentage history, one sample every 30 seconds, newest on the
-  right, with gaps where no reading was available. Like the PC graphs' plots,
-  it fills the graph: until there is a sample for every pixel column, each
-  sample is drawn wider;
+- a history, one sample every 30 seconds, newest on the right, with gaps where
+  no reading was available. It plots the 0–100 battery percentage by default,
+  or the charge rate (see [Settings](#settings)). It starts at the phone's
+  first reading, so it never opens with a gap. Like the PC graphs' plots, it
+  fills the graph: until there is a sample for every pixel column, each sample
+  is drawn wider;
 - the percentage and charge rate, for example `76%  +940 mA`;
 - the charging status, for example `Charging`;
 - the phone model, for example `Pixel 8 Pro`, shortened with an ellipsis if it
@@ -148,7 +150,24 @@ shown on vertical taskbars or in the Settings preview.
 
 ## Settings
 
-There are no Settings dialog controls for this release. Edit
+**What the graphs show.** In the Settings dialog, under General → Android
+phones, choose what every phone's graph plots. The setting is saved as
+`AndroidGraphMode` in `config.json`.
+
+- **Battery percentage** (the default, `0`): 0–100%.
+- **Charge rate** (`1`): the charge or discharge rate, depending on the phone's
+  current regime. While the phone is charging, full height is the largest
+  charging rate in view. While it is discharging, full height is the largest
+  discharging rate in view. Samples from the other regime are drawn empty. The
+  regime follows the sign of the current rate. Without one, the newest non-zero
+  rate in view decides. With basic readings there is no rate, so the graph is
+  empty.
+
+Both histories are always recorded, so switching takes effect with the existing
+history as soon as you press Apply or OK. The value, status and model lines are
+the same in both modes.
+
+The other settings have no Settings dialog controls. Edit
 `%LOCALAPPDATA%\Programs\taskbar-monitor\config.json` while the app is closed:
 
 - `AndroidGraphsEnabled`: `true` by default. `false` hides the graphs and stops
@@ -203,9 +222,10 @@ and basic readings, File and Photo transfer classification, authorization
 delay, missing or unresponsive ADB and server start backoff, failing ADB reads,
 blocked and late reads, serial conflicts, boot ID continuity after a mode
 change, a same-serial replacement with and without an observed gap, ADB and WPD
-reads across a reconnect, discovery failures, history and expiry, the four-digit
-rate limit, graph sizing at 96 and 144 DPI, slot placement, the plot filling
-its graph, and settings. A loopback fake of the
+reads across a reconnect, discovery failures, history and expiry including no
+leading gap, the rate history, the four-digit rate limit, graph sizing at 96
+and 144 DPI, slot placement, the plot filling its graph, charge rate scaling by
+regime, and settings including the graph mode. A loopback fake of the
 ADB server checks the client's protocol handling, including a server restart.
 
 On 7 December 2026, the checks passed alongside the strict Release build and the

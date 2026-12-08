@@ -41,6 +41,9 @@ namespace TaskbarMonitor
         /// </summary>
         public string AdbPath { get; set; } = "";
 
+        /// <summary>What each phone's graph plots: battery percentage (the default) or charge rate.</summary>
+        public Android.AndroidGraphMode AndroidGraphMode { get; set; } = Android.AndroidGraphMode.BatteryPercentage;
+
         public void CopyTo(Options opt)
         {
             opt.HistorySize = this.HistorySize;
@@ -49,6 +52,7 @@ namespace TaskbarMonitor
             opt.LibreHardwareMonitorUrl = this.LibreHardwareMonitorUrl;
             opt.AndroidGraphsEnabled = this.AndroidGraphsEnabled;
             opt.AdbPath = this.AdbPath;
+            opt.AndroidGraphMode = this.AndroidGraphMode;
             if(opt.CounterOptions == null)
                 opt.CounterOptions = new Dictionary<string, CounterOptions>();
             

@@ -687,11 +687,12 @@ namespace TaskbarMonitor
             if (count == 0)
                 return;
             int plotWidth = androidSlotPlotWidth;
+            Android.AndroidGraphMode mode = Options.AndroidGraphMode;
             // Oldest next to the stock graphs, newer phones further left.
             for (int i = 0; i < count; i++)
             {
                 int x = Android.AndroidGraphRenderer.SlotLeft(i, androidSlots, plotWidth);
-                Android.AndroidGraphRenderer.Draw(graphics, x, 0, plotWidth, height, phones[i], defaultTheme, fontCounter, fontTitle, mouseOver);
+                Android.AndroidGraphRenderer.Draw(graphics, x, 0, plotWidth, height, phones[i], defaultTheme, fontCounter, fontTitle, mouseOver, mode);
             }
         }
 

@@ -102,6 +102,10 @@
             this.label35 = new System.Windows.Forms.Label();
             this.label8 = new System.Windows.Forms.Label();
             this.groupBox1 = new System.Windows.Forms.GroupBox();
+            this.groupBoxAndroid = new System.Windows.Forms.GroupBox();
+            this.labelAndroidGraphModeHint = new System.Windows.Forms.Label();
+            this.listAndroidGraphMode = new System.Windows.Forms.ComboBox();
+            this.labelAndroidGraphMode = new System.Windows.Forms.Label();
             this.editPollTime = new System.Windows.Forms.NumericUpDown();
             this.label16 = new System.Windows.Forms.Label();
             this.tabPage2 = new System.Windows.Forms.TabPage();
@@ -148,6 +152,7 @@
             this.tabControl1.SuspendLayout();
             this.tabPage1.SuspendLayout();
             this.groupBox5.SuspendLayout();
+            this.groupBoxAndroid.SuspendLayout();
             this.panelCustomTheme.SuspendLayout();
             this.groupBox1.SuspendLayout();
             ((System.ComponentModel.ISupportInitialize)(this.editPollTime)).BeginInit();
@@ -696,6 +701,7 @@
             // 
             this.tabPage1.BackColor = System.Drawing.Color.Transparent;
             this.tabPage1.BackgroundImage = ((System.Drawing.Image)(resources.GetObject("tabPage1.BackgroundImage")));
+            this.tabPage1.Controls.Add(this.groupBoxAndroid);
             this.tabPage1.Controls.Add(this.groupBox5);
             this.tabPage1.Controls.Add(this.label8);
             this.tabPage1.Controls.Add(this.groupBox1);
@@ -948,6 +954,51 @@
             this.label35.Size = new System.Drawing.Size(73, 14);
             this.label35.TabIndex = 18;
             this.label35.Text = "Theme type:";
+            //
+            // groupBoxAndroid
+            //
+            this.groupBoxAndroid.Controls.Add(this.labelAndroidGraphModeHint);
+            this.groupBoxAndroid.Controls.Add(this.listAndroidGraphMode);
+            this.groupBoxAndroid.Controls.Add(this.labelAndroidGraphMode);
+            this.groupBoxAndroid.Font = new System.Drawing.Font("Calibri", 9F, System.Drawing.FontStyle.Regular, System.Drawing.GraphicsUnit.Point, ((byte)(0)));
+            this.groupBoxAndroid.Location = new System.Drawing.Point(0, 395);
+            this.groupBoxAndroid.Name = "groupBoxAndroid";
+            this.groupBoxAndroid.Size = new System.Drawing.Size(590, 70);
+            this.groupBoxAndroid.TabIndex = 13;
+            this.groupBoxAndroid.TabStop = false;
+            this.groupBoxAndroid.Text = "Android phones";
+            //
+            // labelAndroidGraphModeHint
+            //
+            this.labelAndroidGraphModeHint.AutoSize = true;
+            this.labelAndroidGraphModeHint.Location = new System.Drawing.Point(299, 22);
+            this.labelAndroidGraphModeHint.Name = "labelAndroidGraphModeHint";
+            this.labelAndroidGraphModeHint.Size = new System.Drawing.Size(262, 28);
+            this.labelAndroidGraphModeHint.TabIndex = 2;
+            this.labelAndroidGraphModeHint.Text = "Charge rate: full height is the largest charging or\r\ndischarging rate shown, whichever is happening now.";
+            //
+            // listAndroidGraphMode
+            //
+            this.listAndroidGraphMode.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
+            this.listAndroidGraphMode.FormattingEnabled = true;
+            this.listAndroidGraphMode.Items.AddRange(new object[] {
+            "Battery percentage",
+            "Charge rate"});
+            this.listAndroidGraphMode.Location = new System.Drawing.Point(112, 26);
+            this.listAndroidGraphMode.Margin = new System.Windows.Forms.Padding(2);
+            this.listAndroidGraphMode.Name = "listAndroidGraphMode";
+            this.listAndroidGraphMode.Size = new System.Drawing.Size(150, 22);
+            this.listAndroidGraphMode.TabIndex = 1;
+            this.listAndroidGraphMode.SelectedIndexChanged += new System.EventHandler(this.listAndroidGraphMode_SelectedIndexChanged);
+            //
+            // labelAndroidGraphMode
+            //
+            this.labelAndroidGraphMode.AutoSize = true;
+            this.labelAndroidGraphMode.Location = new System.Drawing.Point(14, 29);
+            this.labelAndroidGraphMode.Name = "labelAndroidGraphMode";
+            this.labelAndroidGraphMode.Size = new System.Drawing.Size(80, 14);
+            this.labelAndroidGraphMode.TabIndex = 0;
+            this.labelAndroidGraphMode.Text = "Graphs show:";
             // 
             // label8
             // 
@@ -1410,6 +1461,8 @@
             this.tabPage1.PerformLayout();
             this.groupBox5.ResumeLayout(false);
             this.groupBox5.PerformLayout();
+            this.groupBoxAndroid.ResumeLayout(false);
+            this.groupBoxAndroid.PerformLayout();
             this.panelCustomTheme.ResumeLayout(false);
             this.panelCustomTheme.PerformLayout();
             this.groupBox1.ResumeLayout(false);
@@ -1522,6 +1575,10 @@
         private System.Windows.Forms.LinkLabel linkCurrentValueFont;
         private System.Windows.Forms.ComboBox listThemeType;
         private System.Windows.Forms.Label label35;
+        private System.Windows.Forms.GroupBox groupBoxAndroid;
+        private System.Windows.Forms.Label labelAndroidGraphMode;
+        private System.Windows.Forms.ComboBox listAndroidGraphMode;
+        private System.Windows.Forms.Label labelAndroidGraphModeHint;
         private System.Windows.Forms.Panel panelCustomTheme;
         private System.Windows.Forms.Button btnMenuMultiMonitor;
         private System.Windows.Forms.TabPage tabPage4;

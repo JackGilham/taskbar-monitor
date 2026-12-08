@@ -124,6 +124,7 @@ namespace TaskbarMonitor
             this.editHistorySize.Value = this.Options.HistorySize;
             this.editPollTime.Value = this.Options.PollTime;
             this.listThemeType.Text = this.Options.ThemeType.ToString();
+            this.listAndroidGraphMode.SelectedIndex = this.Options.AndroidGraphMode == Android.AndroidGraphMode.ChargeRate ? 1 : 0;
             this.listCounters.DataSource = this.Options.CounterOptions.OrderBy(x => x.Value.Order).Select(x=> x.Key).ToList();
             var items = Enum.GetValues(typeof(CounterOptions.DisplayType)).OfType<CounterOptions.DisplayType>().ToList();
             if (BLL.WindowsInformation.IsWindows11())
@@ -684,6 +685,15 @@ namespace TaskbarMonitor
             Options.ThemeType = (Options.ThemeList)Enum.Parse(typeof(Options.ThemeList), listThemeType.Text);
             UpdatePreview();
             UpdateThemeOptions();
+        }
+
+        private void listAndroidGraphMode_SelectedIndexChanged(object sender, EventArgs e)
+        {
+            if (initializing) return;
+            // Phone graphs are not shown in the preview, so this takes effect on Apply or OK.
+            Options.AndroidGraphMode = listAndroidGraphMode.SelectedIndex == 1
+                ? Android.AndroidGraphMode.ChargeRate
+                : Android.AndroidGraphMode.BatteryPercentage;
         }
 
         private void UpdateThemeOptions()

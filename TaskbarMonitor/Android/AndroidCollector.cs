@@ -98,6 +98,8 @@ namespace TaskbarMonitor.Android
             public int? CurrentMilliamps;
             public bool Simulated;
             public readonly List<float?> History = new List<float?>();
+            /// <summary>Charge rate samples in mA, taken with <see cref="History"/> so the two line up.</summary>
+            public readonly List<int?> RateHistory = new List<int?>();
             public DateTime NextHistoryUtc = DateTime.MinValue;
 
             public void ClearReadings()
@@ -492,6 +494,7 @@ namespace TaskbarMonitor.Android
         {
             entry.ClearReadings();
             entry.History.Clear();
+            entry.RateHistory.Clear();
             entry.NextHistoryUtc = DateTime.MinValue;
             entry.TelemetryModel = null;
             entry.BootId = null;
@@ -902,8 +905,9 @@ namespace TaskbarMonitor.Android
         }
 
         /// <summary>
-        /// Each phone samples on its own schedule from its first cycle, so a new phone gets its first
-        /// point straight away. A missing reading is stored as a gap.
+        /// Each phone samples on its own schedule from its first reading, so a new phone gets its first
+        /// point as soon as it has a percentage or charge rate. After that, a missing reading is stored as
+        /// a gap. The percentage and rate histories are sampled together, so they always line up.
         /// </summary>
         void SampleHistory(DateTime nowUtc)
         {
@@ -913,18 +917,29 @@ namespace TaskbarMonitor.Android
                 {
                     continue;
                 }
-                AppendHistory(entry, entry.MissingSinceUtc.HasValue ? null : entry.Percent);
+                bool missing = entry.MissingSinceUtc.HasValue;
+                float? percent = missing ? null : entry.Percent;
+                int? rate = missing ? null : entry.CurrentMilliamps;
+                // ADB often lists a new phone a poll or two after it appears on USB. A history that opened
+                // with that gap would show it across a wide share of the graph while samples are few.
+                if (!percent.HasValue && !rate.HasValue && entry.History.Count == 0)
+                {
+                    continue;
+                }
+                AppendHistory(entry, percent, rate);
                 entry.NextHistoryUtc = nowUtc + timings.HistoryInterval;
             }
         }
 
-        void AppendHistory(PhoneEntry entry, float? value)
+        void AppendHistory(PhoneEntry entry, float? percent, int? rate)
         {
-            entry.History.Add(value);
+            entry.History.Add(percent);
+            entry.RateHistory.Add(rate);
             int excess = entry.History.Count - Math.Max(1, timings.HistoryCapacity);
             if (excess > 0)
             {
                 entry.History.RemoveRange(0, excess);
+                entry.RateHistory.RemoveRange(0, excess);
             }
         }
 
@@ -939,6 +954,7 @@ namespace TaskbarMonitor.Android
                 bool checking = entry.ArrivalCheckSinceUtc.HasValue;
                 string model = checking ? entry.Node.Description : entry.TelemetryModel ?? entry.Node.Description;
                 IList<float?> history = checking ? new List<float?>() : entry.History;
+                IList<int?> rateHistory = checking ? new List<int?>() : entry.RateHistory;
                 result.Add(new AndroidDeviceSnapshot(
                     entry.Key,
                     model,
@@ -949,7 +965,8 @@ namespace TaskbarMonitor.Android
                     entry.CurrentMilliamps,
                     entry.Simulated,
                     entry.MissingSinceUtc.HasValue || checking,
-                    history));
+                    history,
+                    rateHistory));
             }
             return result;
         }
