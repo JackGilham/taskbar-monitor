@@ -1193,6 +1193,21 @@ namespace AndroidTests
             Check("history: a gap is recorded while unavailable", list[0].History.Any(v => !v.HasValue));
 
             h = new Harness();
+            h.AdbPhone("AAA", "4EE7", -10, "Phone A", 50, 2, 1000);
+            h.Adb.Outputs.Remove("AAA");
+            list = h.Cycle(0);
+            Check("history: no leading gap before the first reading", list.Count == 1 && !list[0].Percent.HasValue && list[0].History.Count == 0);
+            list = h.Cycle(5);
+            Check("history: still empty while there is no reading", list[0].History.Count == 0);
+            h.Adb.Outputs["AAA"] = Fixtures.Telemetry("Phone A", 50, 2, 1000);
+            list = h.Cycle(5);
+            Check("history: starts at the first reading without waiting for the interval", list[0].History.Count == 1 && list[0].History[0] == 50f);
+            h.Adb.Outputs.Remove("AAA");
+            list = h.Cycle(30);
+            list = h.Cycle(30);
+            Check("history: gaps after the first reading are still recorded", list[0].History.Count == 3 && list[0].History[0] == 50f && !list[0].History[2].HasValue);
+
+            h = new Harness();
             h.Timings.HistoryCapacity = 4;
             h.AdbPhone("AAA", "4EE7", -10, "Phone A", 50, 2, 1000);
             for (int i = 0; i < 10; i++)

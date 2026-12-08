@@ -902,8 +902,8 @@ namespace TaskbarMonitor.Android
         }
 
         /// <summary>
-        /// Each phone samples on its own schedule from its first cycle, so a new phone gets its first
-        /// point straight away. A missing reading is stored as a gap.
+        /// Each phone samples on its own schedule from its first reading, so a new phone gets its first
+        /// point as soon as it has a percentage. After that, a missing reading is stored as a gap.
         /// </summary>
         void SampleHistory(DateTime nowUtc)
         {
@@ -913,7 +913,14 @@ namespace TaskbarMonitor.Android
                 {
                     continue;
                 }
-                AppendHistory(entry, entry.MissingSinceUtc.HasValue ? null : entry.Percent);
+                float? value = entry.MissingSinceUtc.HasValue ? null : entry.Percent;
+                // ADB often lists a new phone a poll or two after it appears on USB. A history that opened
+                // with that gap would show it across a wide share of the graph while samples are few.
+                if (!value.HasValue && entry.History.Count == 0)
+                {
+                    continue;
+                }
+                AppendHistory(entry, value);
                 entry.NextHistoryUtc = nowUtc + timings.HistoryInterval;
             }
         }

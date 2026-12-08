@@ -9,9 +9,10 @@ appear on every enabled horizontal taskbar.
 Each graph shows:
 
 - a 0–100 battery percentage history, one sample every 30 seconds, newest on the
-  right, with gaps where no reading was available. Like the PC graphs' plots,
-  it fills the graph: until there is a sample for every pixel column, each
-  sample is drawn wider;
+  right, with gaps where no reading was available. It starts at the phone's
+  first reading, so it never opens with a gap. Like the PC graphs' plots, it
+  fills the graph: until there is a sample for every pixel column, each sample
+  is drawn wider;
 - the percentage and charge rate, for example `76%  +940 mA`;
 - the charging status, for example `Charging`;
 - the phone model, for example `Pixel 8 Pro`, shortened with an ellipsis if it
