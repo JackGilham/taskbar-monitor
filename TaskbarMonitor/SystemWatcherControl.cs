@@ -72,15 +72,17 @@ namespace TaskbarMonitor
 
         Deskband AssociatedDeskband = null;
 
-        // Android battery graphs follow the stock graphs. The collector is process-wide; this control only
-        // paints its published snapshots.
+        // Android battery graphs sit to the left of the stock graphs. The collector is process-wide; this
+        // control only paints its published snapshots.
         Android.AndroidCollector androidCollector;
         // Width the taskbar can give this control; negative means unknown, so no limit is applied.
         int availableWidth = -1;
         // Plot width for the current fonts and DPI; 0 means it must be measured again.
         int androidPlotWidth = 0;
-        // Android graph slots reserved by the last AdjustControlSize; OnPaint never paints more than this.
+        // Android graph slots, and their plot width, reserved by the last AdjustControlSize. OnPaint lays
+        // out with these, so the stock graphs start where the reserved width ends.
         int androidSlots = 0;
+        int androidSlotPlotWidth = 0;
 
         /// <summary>Width the taskbar can give this control, or a negative value when unknown.</summary>
         public int AvailableWidth
@@ -144,7 +146,7 @@ namespace TaskbarMonitor
                 StopMousePolling();
         }
 
-        /// <summary>Shows a battery graph for each phone the collector publishes, after the stock graphs.</summary>
+        /// <summary>Shows a battery graph for each phone the collector publishes, left of the stock graphs.</summary>
         public void AttachAndroidCollector(Android.AndroidCollector collector)
         {
             if (androidCollector == collector)
@@ -214,10 +216,15 @@ namespace TaskbarMonitor
             return androidPlotWidth;
         }
 
-        /// <summary>Width of the stock graphs; Android graphs start here in sizing and painting.</summary>
-        private int StockGraphsWidth()
+        /// <summary>
+        /// Width reserved for Android graphs by the last AdjustControlSize; the stock graphs start here.
+        /// It is 0 on vertical taskbars, where Android graphs are not shown.
+        /// </summary>
+        private int AndroidGraphsWidth()
         {
-            return (Options.HistorySize + 10) * CountersCount;
+            if (androidSlots <= 0)
+                return 0;
+            return androidSlots * Android.AndroidGraphRenderer.SlotWidth(androidSlotPlotWidth);
         }
 
         private void Monitor_OnMonitorUpdated()
@@ -419,6 +426,7 @@ namespace TaskbarMonitor
             int controlHeight = minimumHeight;
 
             androidSlots = 0;
+            androidSlotPlotWidth = 0;
             var phones = AndroidSnapshots();
             if (!VerticalTaskbarMode && phones.Count > 0)
             {
@@ -427,6 +435,7 @@ namespace TaskbarMonitor
                 if (availableWidth >= 0)
                     remaining = Math.Max(0, availableWidth - controlWidth);
                 androidSlots = Android.AndroidGraphRenderer.FittingCount(phones.Count, plotWidth, remaining);
+                androidSlotPlotWidth = plotWidth;
                 controlWidth += androidSlots * Android.AndroidGraphRenderer.SlotWidth(plotWidth);
             }
 
@@ -458,7 +467,8 @@ namespace TaskbarMonitor
         {
             var maximumHeight = VerticalTaskbarMode ? 30 : this.Height;
 
-            int graphPosition = 0;
+            // Android graphs, if any, take the left of the control.
+            int graphPosition = AndroidGraphsWidth();
             int graphPositionY = 0;
 
 
@@ -676,12 +686,12 @@ namespace TaskbarMonitor
             int count = Math.Min(phones.Count, androidSlots);
             if (count == 0)
                 return;
-            int plotWidth = AndroidPlotWidth();
-            int x = StockGraphsWidth();
+            int plotWidth = androidSlotPlotWidth;
+            // Oldest next to the stock graphs, newer phones further left.
             for (int i = 0; i < count; i++)
             {
+                int x = Android.AndroidGraphRenderer.SlotLeft(i, androidSlots, plotWidth);
                 Android.AndroidGraphRenderer.Draw(graphics, x, 0, plotWidth, height, phones[i], defaultTheme, fontCounter, fontTitle, mouseOver);
-                x += Android.AndroidGraphRenderer.SlotWidth(plotWidth);
             }
         }
 

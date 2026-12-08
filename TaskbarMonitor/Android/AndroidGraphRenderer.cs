@@ -36,6 +36,15 @@ namespace TaskbarMonitor.Android
         }
 
         /// <summary>
+        /// Left edge of a phone's slot within the <paramref name="slots"/> reserved to the left of the PC
+        /// graphs. Index 0, the oldest phone, sits next to the PC graphs, and newer phones stack to its left.
+        /// </summary>
+        public static int SlotLeft(int index, int slots, int plotWidth)
+        {
+            return (slots - 1 - index) * SlotWidth(plotWidth);
+        }
+
+        /// <summary>
         /// How many graphs, oldest first, fit in <paramref name="availableWidth"/> pixels. Null means the
         /// available width is unknown, so only the five-phone cap applies.
         /// </summary>
@@ -89,48 +98,34 @@ namespace TaskbarMonitor.Android
             DrawCentered(graphics, model, titleFont, theme.TitleColor, theme.TitleShadowColor, x, plotWidth, bottom, modelSize, mouseOver);
         }
 
-        /// <summary>Draws the newest samples right-aligned, one pixel per sample, with gaps left blank.</summary>
+        /// <summary>
+        /// Draws the history across the whole plot, oldest on the left, so it fills the graph's section as
+        /// the PC graphs' plots do. Samples arrive only every 30 seconds, so while there are fewer samples
+        /// than pixel columns each sample is drawn wider; after that, the newest sample per column is shown.
+        /// Gaps are left blank.
+        /// </summary>
         static void DrawHistory(Graphics graphics, int x, int y, int plotWidth, int height, IReadOnlyList<float?> history, GraphTheme theme)
         {
             int count = Math.Min(history.Count, plotWidth);
             int first = history.Count - count;
-            int start = x + plotWidth - count;
             using (SolidBrush fill = new SolidBrush(theme.getNthColor(2, 0)))
             {
-                int runStart = -1;
-                for (int i = 0; i <= count; i++)
+                for (int i = 0; i < count; i++)
                 {
-                    bool hasValue = i < count && history[first + i].HasValue;
-                    if (hasValue && runStart < 0)
+                    float? value = history[first + i];
+                    if (!value.HasValue)
                     {
-                        runStart = i;
+                        continue;
                     }
-                    else if (!hasValue && runStart >= 0)
+                    int left = x + i * plotWidth / count;
+                    int right = x + (i + 1) * plotWidth / count;
+                    int filled = (int)Math.Round(Clamp(value.Value) * height / 100f);
+                    if (filled > 0)
                     {
-                        FillRun(graphics, fill, history, first, runStart, i, start, y, height);
-                        runStart = -1;
+                        graphics.FillRectangle(fill, new Rectangle(left, y + height - filled, right - left, filled));
                     }
                 }
             }
-        }
-
-        static void FillRun(Graphics graphics, Brush fill, IReadOnlyList<float?> history, int first, int from, int to, int start, int y, int height)
-        {
-            // A single sample still gets a one-pixel-wide column.
-            List<Point> points = new List<Point>();
-            for (int i = from; i < to; i++)
-            {
-                int top = y + height - (int)Math.Round(Clamp(history[first + i].Value) * height / 100f);
-                points.Add(new Point(start + i, top));
-                if (to - from == 1)
-                {
-                    points.Add(new Point(start + i + 1, top));
-                }
-            }
-            int right = to - from == 1 ? start + from + 1 : start + to - 1;
-            points.Add(new Point(right, y + height));
-            points.Add(new Point(start + from, y + height));
-            graphics.FillPolygon(fill, points.ToArray());
         }
 
         static void DrawCentered(Graphics graphics, string text, Font font, Color color, Color shadow, int x, int plotWidth, float top, SizeF size, bool mouseOver)

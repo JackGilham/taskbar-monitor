@@ -186,7 +186,7 @@ namespace TaskbarMonitor.Android
         }
 
         /// <summary>Largest current magnitude the parser accepts, in mA.</summary>
-        static readonly string LargestRate = (AdbTelemetry.MaximumCurrentMicroamps / 1000).ToString(CultureInfo.InvariantCulture);
+        static readonly string LargestRate = AdbTelemetry.MaximumCurrentMilliamps.ToString(CultureInfo.InvariantCulture);
 
         /// <summary>The widest strings the graph must fit, used to size graphs without jitter.</summary>
         public static readonly string[] WidestTexts =

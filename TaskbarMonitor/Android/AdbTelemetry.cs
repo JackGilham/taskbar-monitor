@@ -75,8 +75,14 @@ namespace TaskbarMonitor.Android
         const string SectionBoot = "@TM-BOOT";
         const string SectionEnd = "@TM-END";
 
-        /// <summary>Largest plausible phone battery current, in microamps (20 A).</summary>
-        internal const long MaximumCurrentMicroamps = 20000000;
+        /// <summary>
+        /// Largest charge rate shown, in mA. Graphs are sized for four digits, so larger values are
+        /// treated as implausible.
+        /// </summary>
+        internal const int MaximumCurrentMilliamps = 9999;
+
+        /// <summary>Largest accepted current in microamps: the largest that still rounds to <see cref="MaximumCurrentMilliamps"/>.</summary>
+        internal const long MaximumCurrentMicroamps = MaximumCurrentMilliamps * 1000L + 499;
 
         /// <summary>
         /// One read-only shell command per poll. The sections are separated by marker lines so a
