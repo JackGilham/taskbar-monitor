@@ -15,6 +15,18 @@ namespace TaskbarMonitor.Android
         Full = 5
     }
 
+    /// <summary>What a phone's graph plots. Saved in the settings as a number, so values must not change.</summary>
+    public enum AndroidGraphMode
+    {
+        /// <summary>Battery percentage, 0-100.</summary>
+        BatteryPercentage = 0,
+        /// <summary>
+        /// Charge or discharge rate, depending on the phone's current regime. Full height is the largest
+        /// rate of that kind in view.
+        /// </summary>
+        ChargeRate = 1
+    }
+
     /// <summary>Where the readings in a snapshot came from.</summary>
     public enum AndroidTelemetrySource
     {
@@ -64,6 +76,22 @@ namespace TaskbarMonitor.Android
             bool simulated,
             bool reconnecting,
             IList<float?> history)
+            : this(key, model, source, adbState, percent, chargeStatus, currentMilliamps, simulated, reconnecting, history, null)
+        {
+        }
+
+        public AndroidDeviceSnapshot(
+            string key,
+            string model,
+            AndroidTelemetrySource source,
+            AdbLinkState adbState,
+            float? percent,
+            AndroidChargeStatus? chargeStatus,
+            int? currentMilliamps,
+            bool simulated,
+            bool reconnecting,
+            IList<float?> history,
+            IList<int?> rateHistory)
         {
             Key = key;
             Model = string.IsNullOrWhiteSpace(model) ? "Android device" : model.Trim();
@@ -75,6 +103,7 @@ namespace TaskbarMonitor.Android
             Simulated = simulated;
             Reconnecting = reconnecting;
             History = new ReadOnlyCollection<float?>(new List<float?>(history ?? new float?[0]));
+            RateHistory = new ReadOnlyCollection<int?>(new List<int?>(rateHistory ?? new int?[0]));
         }
 
         /// <summary>Stable physical identity of the phone (USB vendor and serial, or the USB instance ID).</summary>
@@ -96,6 +125,11 @@ namespace TaskbarMonitor.Android
         public bool Reconnecting { get; }
         /// <summary>Battery percentage samples, oldest first. Null marks a gap.</summary>
         public IReadOnlyList<float?> History { get; }
+        /// <summary>
+        /// Signed charge rate samples in mA, oldest first, taken with <see cref="History"/>. Null marks a gap,
+        /// including readings without a rate.
+        /// </summary>
+        public IReadOnlyList<int?> RateHistory { get; }
 
         public string PercentText
         {

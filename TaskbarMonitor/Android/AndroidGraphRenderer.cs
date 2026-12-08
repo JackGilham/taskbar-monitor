@@ -70,11 +70,29 @@ namespace TaskbarMonitor.Android
             Font titleFont,
             bool mouseOver)
         {
-            DrawHistory(graphics, x, y, plotWidth, height, snapshot.History, theme);
+            Draw(graphics, x, y, plotWidth, height, snapshot, theme, valueFont, titleFont, mouseOver, AndroidGraphMode.BatteryPercentage);
+        }
 
-            if (snapshot.Percent.HasValue)
+        public static void Draw(
+            Graphics graphics,
+            int x,
+            int y,
+            int plotWidth,
+            int height,
+            AndroidDeviceSnapshot snapshot,
+            GraphTheme theme,
+            Font valueFont,
+            Font titleFont,
+            bool mouseOver,
+            AndroidGraphMode mode)
+        {
+            // The current value's share of the plot height, drawn as a bar in the gap like the PC graphs.
+            float? barFraction = mode == AndroidGraphMode.ChargeRate
+                ? DrawRateHistory(graphics, x, y, plotWidth, height, snapshot, theme)
+                : DrawPercentHistory(graphics, x, y, plotWidth, height, snapshot, theme);
+            if (barFraction.HasValue)
             {
-                int barHeight = (int)Math.Round(Clamp(snapshot.Percent.Value) * height / 100f);
+                int barHeight = (int)Math.Round(Fraction(barFraction.Value) * height);
                 using (SolidBrush bar = new SolidBrush(theme.BarColor))
                 {
                     graphics.FillRectangle(bar, new Rectangle(x + plotWidth, y + height - barHeight, BarWidth, barHeight));
@@ -98,34 +116,115 @@ namespace TaskbarMonitor.Android
             DrawCentered(graphics, model, titleFont, theme.TitleColor, theme.TitleShadowColor, x, plotWidth, bottom, modelSize, mouseOver);
         }
 
-        /// <summary>
-        /// Draws the history across the whole plot, oldest on the left, so it fills the graph's section as
-        /// the PC graphs' plots do. Samples arrive only every 30 seconds, so while there are fewer samples
-        /// than pixel columns each sample is drawn wider; after that, the newest sample per column is shown.
-        /// Gaps are left blank.
-        /// </summary>
-        static void DrawHistory(Graphics graphics, int x, int y, int plotWidth, int height, IReadOnlyList<float?> history, GraphTheme theme)
+        /// <summary>Plots the percentage history and returns the current percentage's share of the height.</summary>
+        static float? DrawPercentHistory(Graphics graphics, int x, int y, int plotWidth, int height, AndroidDeviceSnapshot snapshot, GraphTheme theme)
         {
+            IReadOnlyList<float?> history = snapshot.History;
             int count = Math.Min(history.Count, plotWidth);
             int first = history.Count - count;
+            DrawColumns(graphics, theme, x, y, plotWidth, height, count, i =>
+            {
+                float? value = history[first + i];
+                return value.HasValue ? Clamp(value.Value) / 100f : (float?)null;
+            });
+            return snapshot.Percent.HasValue ? Clamp(snapshot.Percent.Value) / 100f : (float?)null;
+        }
+
+        /// <summary>
+        /// Plots the charge rate for the phone's current regime: charging if the current rate is positive,
+        /// discharging if it is negative. Without a current non-zero rate, the newest non-zero rate in view
+        /// decides. Full height is the largest rate of that regime in view, including the current one, and
+        /// samples from the other regime are drawn empty. Returns the current rate's share of the height.
+        /// </summary>
+        static float? DrawRateHistory(Graphics graphics, int x, int y, int plotWidth, int height, AndroidDeviceSnapshot snapshot, GraphTheme theme)
+        {
+            IReadOnlyList<int?> rates = snapshot.RateHistory;
+            int count = Math.Min(rates.Count, plotWidth);
+            int first = rates.Count - count;
+            int regime = RateRegime(snapshot.CurrentMilliamps, rates, first);
+            if (regime == 0)
+            {
+                return null;
+            }
+            long scale = InRegime(snapshot.CurrentMilliamps, regime);
+            for (int i = first; i < rates.Count; i++)
+            {
+                scale = Math.Max(scale, InRegime(rates[i], regime));
+            }
+            if (scale == 0)
+            {
+                return null;
+            }
+            DrawColumns(graphics, theme, x, y, plotWidth, height, count, i =>
+            {
+                int? rate = rates[first + i];
+                return rate.HasValue ? InRegime(rate, regime) / (float)scale : (float?)null;
+            });
+            return snapshot.CurrentMilliamps.HasValue ? InRegime(snapshot.CurrentMilliamps, regime) / (float)scale : (float?)null;
+        }
+
+        /// <summary>1 while charging, -1 while discharging, 0 if no non-zero rate is known.</summary>
+        static int RateRegime(int? current, IReadOnlyList<int?> rates, int first)
+        {
+            if (current.HasValue && current.Value != 0)
+            {
+                return Math.Sign(current.Value);
+            }
+            for (int i = rates.Count - 1; i >= first; i--)
+            {
+                if (rates[i].HasValue && rates[i].Value != 0)
+                {
+                    return Math.Sign(rates[i].Value);
+                }
+            }
+            return 0;
+        }
+
+        /// <summary>The rate's magnitude if it belongs to the regime, otherwise 0.</summary>
+        static long InRegime(int? rate, int regime)
+        {
+            if (!rate.HasValue || Math.Sign(rate.Value) != regime)
+            {
+                return 0;
+            }
+            return Math.Abs((long)rate.Value);
+        }
+
+        /// <summary>
+        /// Fills one column per sample across the whole plot, oldest on the left, so the history fills the
+        /// graph's section as the PC graphs' plots do. Samples arrive only every 30 seconds, so while there
+        /// are fewer samples than pixel columns each sample is drawn wider. <paramref name="fraction"/> gives
+        /// each sample's share of the height; null marks a gap, left blank.
+        /// </summary>
+        static void DrawColumns(Graphics graphics, GraphTheme theme, int x, int y, int plotWidth, int height, int count, Func<int, float?> fraction)
+        {
+            if (count <= 0)
+            {
+                return;
+            }
             using (SolidBrush fill = new SolidBrush(theme.getNthColor(2, 0)))
             {
                 for (int i = 0; i < count; i++)
                 {
-                    float? value = history[first + i];
+                    float? value = fraction(i);
                     if (!value.HasValue)
                     {
                         continue;
                     }
                     int left = x + i * plotWidth / count;
                     int right = x + (i + 1) * plotWidth / count;
-                    int filled = (int)Math.Round(Clamp(value.Value) * height / 100f);
+                    int filled = (int)Math.Round(Fraction(value.Value) * height);
                     if (filled > 0)
                     {
                         graphics.FillRectangle(fill, new Rectangle(left, y + height - filled, right - left, filled));
                     }
                 }
             }
+        }
+
+        static float Fraction(float value)
+        {
+            return Math.Max(0f, Math.Min(1f, value));
         }
 
         static void DrawCentered(Graphics graphics, string text, Font font, Color color, Color shadow, int x, int plotWidth, float top, SizeF size, bool mouseOver)

@@ -1178,6 +1178,7 @@ namespace AndroidTests
             h.AdbPhone("AAA", "4EE7", -10, "Phone A", 50, 2, 1000);
             IReadOnlyList<AndroidDeviceSnapshot> list = h.Cycle(0);
             Check("history: first point straight away", list[0].History.Count == 1 && list[0].History[0] == 50f);
+            Check("rate history: sampled with the percentage", list[0].RateHistory.Count == 1 && list[0].RateHistory[0] == 1);
             for (int i = 0; i < 12; i++)
             {
                 list = h.Cycle(5);
@@ -1206,6 +1207,13 @@ namespace AndroidTests
             list = h.Cycle(30);
             list = h.Cycle(30);
             Check("history: gaps after the first reading are still recorded", list[0].History.Count == 3 && list[0].History[0] == 50f && !list[0].History[2].HasValue);
+            Check("rate history: lines up with the percentage, gaps included", list[0].RateHistory.Count == 3 && list[0].RateHistory[0] == 1 && !list[0].RateHistory[2].HasValue);
+
+            h = new Harness();
+            h.WpdPhone("WPD1", "4EE1", -10, "Phone W", 60, PortableDeviceInfo.TypePhone);
+            list = h.Cycle(0);
+            list = h.Cycle(5);
+            Check("rate history: basic readings record a percentage without a rate", list.Count == 1 && list[0].History.Count == 1 && list[0].History[0] == 60f && list[0].RateHistory.Count == 1 && !list[0].RateHistory[0].HasValue);
 
             h = new Harness();
             h.Timings.HistoryCapacity = 4;
@@ -1214,7 +1222,7 @@ namespace AndroidTests
             {
                 list = h.Cycle(30);
             }
-            Check("history: capacity is bounded", list[0].History.Count == 4);
+            Check("history: capacity is bounded", list[0].History.Count == 4 && list[0].RateHistory.Count == 4);
             Check("snapshots: updated event raised per cycle", h.UpdatedEvents == 10);
         }
 
@@ -1301,6 +1309,24 @@ namespace AndroidTests
                     }
                     DrawPlot(graphics, plot, theme, value, title, full);
                     Check("plot: once full, one column per sample and the oldest scroll off", !Inked(bitmap, 0, 1) && Inked(bitmap, 0, 45) && Inked(bitmap, last, 1) && !Inked(bitmap, last - 1, 1));
+
+                    // Rate mode. The bar is drawn in the gap at column plot.
+                    DrawRate(graphics, plot, theme, value, title, 500, new int?[] { 1000, 500 });
+                    Check("rate: charging scales to the largest charging rate in view", Inked(bitmap, 0, 1) && Inked(bitmap, last, 45) && !Inked(bitmap, last, 10));
+                    Check("rate: the bar shows the current rate on the same scale", Inked(bitmap, plot, 45) && !Inked(bitmap, plot, 10));
+                    // The middle sample sits under the centred text, so it is probed on rows between the text lines.
+                    DrawRate(graphics, plot, theme, value, title, -600, new int?[] { 2000, -300, -600 });
+                    Check("rate: discharging scales to the largest discharging rate, charging samples drawn empty", !Inked(bitmap, 0, 45) && Inked(bitmap, last, 1) && Inked(bitmap, plot / 2, 33) && !Inked(bitmap, plot / 2, 15));
+                    DrawRate(graphics, plot, theme, value, title, null, new int?[] { -400, null });
+                    Check("rate: without a current rate, the newest rate in view sets the regime", Inked(bitmap, 0, 1) && !Inked(bitmap, last, 45) && !Inked(bitmap, plot, 45));
+                    DrawRate(graphics, plot, theme, value, title, null, new int?[] { null, null });
+                    Check("rate: nothing is drawn without rate readings", !Inked(bitmap, 0, 45) && !Inked(bitmap, last, 45) && !Inked(bitmap, plot, 45));
+                    DrawRate(graphics, plot, theme, value, title, 0, new int?[] { 0, 0 });
+                    Check("rate: nothing is drawn while every rate is zero", !Inked(bitmap, 0, 45) && !Inked(bitmap, last, 45) && !Inked(bitmap, plot, 45));
+                    graphics.Clear(Color.Transparent);
+                    AndroidDeviceSnapshot both = new AndroidDeviceSnapshot("p", "Pixel", AndroidTelemetrySource.Adb, AdbLinkState.Online, null, null, -600, false, false, new float?[] { 100f }, new int?[] { -300 });
+                    AndroidGraphRenderer.Draw(graphics, 0, 0, plot, 46, both, theme, value, title, false, AndroidGraphMode.BatteryPercentage);
+                    Check("rate: percentage mode still plots the percentage", Inked(bitmap, 0, 1) && Inked(bitmap, last, 1));
                 }
             }
 
@@ -1315,6 +1341,13 @@ namespace AndroidTests
             graphics.Clear(Color.Transparent);
             AndroidDeviceSnapshot snapshot = new AndroidDeviceSnapshot("p", "Pixel", AndroidTelemetrySource.Adb, AdbLinkState.Online, null, null, null, false, false, history);
             AndroidGraphRenderer.Draw(graphics, 0, 0, plot, 46, snapshot, theme, value, title, false);
+        }
+
+        static void DrawRate(Graphics graphics, int plot, GraphTheme theme, Font value, Font title, int? current, IList<int?> rates)
+        {
+            graphics.Clear(Color.Transparent);
+            AndroidDeviceSnapshot snapshot = new AndroidDeviceSnapshot("p", "Pixel", AndroidTelemetrySource.Adb, AdbLinkState.Online, null, null, current, false, false, null, rates);
+            AndroidGraphRenderer.Draw(graphics, 0, 0, plot, 46, snapshot, theme, value, title, false, AndroidGraphMode.ChargeRate);
         }
 
         static bool Inked(Bitmap bitmap, int x, int y)
@@ -1357,15 +1390,20 @@ namespace AndroidTests
         {
             Options defaults = new Options();
             Check("options: enabled by default with automatic adb discovery", defaults.AndroidGraphsEnabled && defaults.AdbPath == "");
+            Check("options: graphs show battery percentage by default", defaults.AndroidGraphMode == AndroidGraphMode.BatteryPercentage);
             Options legacy = Newtonsoft.Json.JsonConvert.DeserializeObject<Options>("{\"OptionsVersion\":6,\"HistorySize\":40}");
-            Check("options: settings without the new fields get safe defaults", legacy.AndroidGraphsEnabled && legacy.AdbPath == "");
+            Check("options: settings without the new fields get safe defaults", legacy.AndroidGraphsEnabled && legacy.AdbPath == "" && legacy.AndroidGraphMode == AndroidGraphMode.BatteryPercentage);
+            Options saved = Newtonsoft.Json.JsonConvert.DeserializeObject<Options>(Newtonsoft.Json.JsonConvert.SerializeObject(new Options { AndroidGraphMode = AndroidGraphMode.ChargeRate }));
+            Check("options: the charge rate choice survives saving", saved.AndroidGraphMode == AndroidGraphMode.ChargeRate);
+            Check("options: graph mode values are stable in saved settings", (int)AndroidGraphMode.BatteryPercentage == 0 && (int)AndroidGraphMode.ChargeRate == 1);
             Options source = new Options();
             source.CounterOptions = new Dictionary<string, CounterOptions>();
             source.AndroidGraphsEnabled = false;
             source.AdbPath = "C:\\sdk\\platform-tools\\adb.exe";
+            source.AndroidGraphMode = AndroidGraphMode.ChargeRate;
             Options copy = new Options();
             source.CopyTo(copy);
-            Check("options: settings dialog copy keeps the Android fields", !copy.AndroidGraphsEnabled && copy.AdbPath == source.AdbPath);
+            Check("options: settings dialog copy keeps the Android fields", !copy.AndroidGraphsEnabled && copy.AdbPath == source.AdbPath && copy.AndroidGraphMode == AndroidGraphMode.ChargeRate);
 
             Check("adb path: a configured path that does not exist is not replaced by another adb", AdbExecutableStarter.Resolve("C:\\definitely-missing\\adb.exe") == null);
             Check("adb path: a configured relative path is rejected", AdbExecutableStarter.Resolve("adb.exe") == null);
