@@ -536,6 +536,15 @@ namespace AndroidTests
                 .Replace("@TM-SYSFS-CURRENT\n", "@TM-SYSFS-CURRENT\n" + long.MinValue + "\n"));
             Check("current at the 64-bit minimum: rejected without losing the reading", r != null && r.Percent == 64f && r.ChargeStatus == AndroidChargeStatus.Charging && !r.CurrentMicroamps.HasValue);
 
+            r = AdbTelemetry.ParseTelemetry(Fixtures.Telemetry("Pixel 7", 64, 2, 9999499));
+            Check("rate: the largest four-digit charge rate is accepted", r != null && r.CurrentMilliamps == 9999);
+            r = AdbTelemetry.ParseTelemetry(Fixtures.Telemetry("Pixel 7", 64, 3, -9999499));
+            Check("rate: the largest four-digit discharge rate is accepted", r != null && r.CurrentMilliamps == -9999);
+            r = AdbTelemetry.ParseTelemetry(Fixtures.Telemetry("Pixel 7", 64, 2, 9999500));
+            Check("rate: a rate that rounds to five digits is rejected without losing the reading", r != null && !r.CurrentMicroamps.HasValue && r.Percent == 64f && r.ChargeStatus == AndroidChargeStatus.Charging);
+            r = AdbTelemetry.ParseTelemetry(Fixtures.Telemetry("Pixel 7", 64, 3, -12000000));
+            Check("rate: a five-digit discharge rate is rejected", r != null && !r.CurrentMicroamps.HasValue);
+
             r = AdbTelemetry.ParseTelemetry(Fixtures.Telemetry("Pixel 7", 64, 2, 1000, "0F1E2D3C-4B5A-6978-8796-A5B4C3D2E1F0"));
             Check("boot ID: read and normalised", r != null && r.BootId == "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0");
             r = AdbTelemetry.ParseTelemetry(Fixtures.Read("charging.txt"));
@@ -1199,6 +1208,10 @@ namespace AndroidTests
             Check("fit: five-phone cap when width unknown", AndroidGraphRenderer.FittingCount(6, 70, null) == 5);
             Check("fit: oldest graphs that fit", AndroidGraphRenderer.FittingCount(3, 70, 160) == 2);
             Check("fit: none when no room", AndroidGraphRenderer.FittingCount(3, 70, 0) == 0);
+            Check("slots: oldest phone sits next to the PC graphs", AndroidGraphRenderer.SlotLeft(0, 3, 70) == 2 * AndroidGraphRenderer.SlotWidth(70));
+            Check("slots: newer phones stack to the left", AndroidGraphRenderer.SlotLeft(1, 3, 70) == AndroidGraphRenderer.SlotWidth(70) && AndroidGraphRenderer.SlotLeft(2, 3, 70) == 0);
+            Check("slots: a single phone starts at the control's left edge", AndroidGraphRenderer.SlotLeft(0, 1, 70) == 0);
+            Check("measure: sized for a four-digit rate", AndroidDeviceSnapshot.WidestTexts[0] == "100%  −9999 mA" && AndroidDeviceSnapshot.WidestTexts[1] == "100%  +9999 mA");
 
             GraphTheme theme = GraphTheme.DefaultDarkTheme();
             using (Font value = new Font(theme.CurrentValueFont, theme.CurrentValueSize, theme.CurrentValueFontStyle))
@@ -1218,8 +1231,8 @@ namespace AndroidTests
                 }
                 AndroidDeviceSnapshot[] cases =
                 {
-                    new AndroidDeviceSnapshot("a", "Galaxy Z Fold6 Special Edition", AndroidTelemetrySource.Adb, AdbLinkState.Online, 100f, AndroidChargeStatus.Full, -20000, false, false, history),
-                    new AndroidDeviceSnapshot("d", "Pixel", AndroidTelemetrySource.Adb, AdbLinkState.Online, 100f, AndroidChargeStatus.NotCharging, 20000, false, false, history),
+                    new AndroidDeviceSnapshot("a", "Galaxy Z Fold6 Special Edition", AndroidTelemetrySource.Adb, AdbLinkState.Online, 100f, AndroidChargeStatus.Full, -9999, false, false, history),
+                    new AndroidDeviceSnapshot("d", "Pixel", AndroidTelemetrySource.Adb, AdbLinkState.Online, 100f, AndroidChargeStatus.NotCharging, 9999, false, false, history),
                     new AndroidDeviceSnapshot("b", "Pixel", AndroidTelemetrySource.None, AdbLinkState.Offline, null, null, null, false, false, null),
                     new AndroidDeviceSnapshot("c", "Pixel", AndroidTelemetrySource.PortableDevice, AdbLinkState.NoInterface, 5f, null, null, false, false, new float?[] { 5f })
                 };
@@ -1259,6 +1272,20 @@ namespace AndroidTests
                     string huge = AndroidGraphRenderer.Fit(graphics, new string('W', 5000), title, plot);
                     Check("draw: a very long model is shortened to fit", huge.EndsWith("\u2026") && huge.Length <= 65 && graphics.MeasureString(huge, title).Width <= plot);
                     Check("draw: a short model is unchanged", AndroidGraphRenderer.Fit(graphics, "Pixel 7", title, plot) == "Pixel 7");
+
+                    // Columns 0 and plot - 1 are clear of the centred text, and the bar is drawn at plot.
+                    int last = plot - 1;
+                    DrawPlot(graphics, plot, theme, value, title, new float?[] { 50f });
+                    Check("plot: a single sample fills its section", Inked(bitmap, 0, 45) && Inked(bitmap, last, 45) && !Inked(bitmap, 0, 10) && !Inked(bitmap, last, 10));
+                    DrawPlot(graphics, plot, theme, value, title, new float?[] { 100f, null });
+                    Check("plot: samples share the section, gaps left blank", Inked(bitmap, 0, 1) && !Inked(bitmap, last, 45));
+                    List<float?> full = new List<float?>();
+                    for (int i = 0; i < plot + 5; i++)
+                    {
+                        full.Add(i < 5 || i == plot + 4 ? 100f : 10f);
+                    }
+                    DrawPlot(graphics, plot, theme, value, title, full);
+                    Check("plot: once full, one column per sample and the oldest scroll off", !Inked(bitmap, 0, 1) && Inked(bitmap, 0, 45) && Inked(bitmap, last, 1) && !Inked(bitmap, last - 1, 1));
                 }
             }
 
@@ -1266,6 +1293,18 @@ namespace AndroidTests
             Check("taskbar width: right-aligned control keeps to its half beside the tray", (int)available.Invoke(null, new object[] { new Rectangle(0, 0, 2560, 48), new Rectangle(0, 0, 300, 48), MonitorOptions.DisplayPosition.RIGHT }) == 980);
             Check("taskbar width: left-aligned control keeps to its half", (int)available.Invoke(null, new object[] { new Rectangle(0, 0, 1920, 48), new Rectangle(0, 0, 300, 48), MonitorOptions.DisplayPosition.LEFT }) == 960);
             Check("taskbar width: unknown taskbar size is unbounded", (int)available.Invoke(null, new object[] { Rectangle.Empty, Rectangle.Empty, MonitorOptions.DisplayPosition.RIGHT }) < 0);
+        }
+
+        static void DrawPlot(Graphics graphics, int plot, GraphTheme theme, Font value, Font title, IList<float?> history)
+        {
+            graphics.Clear(Color.Transparent);
+            AndroidDeviceSnapshot snapshot = new AndroidDeviceSnapshot("p", "Pixel", AndroidTelemetrySource.Adb, AdbLinkState.Online, null, null, null, false, false, history);
+            AndroidGraphRenderer.Draw(graphics, 0, 0, plot, 46, snapshot, theme, value, title, false);
+        }
+
+        static bool Inked(Bitmap bitmap, int x, int y)
+        {
+            return bitmap.GetPixel(x, y).A != 0;
         }
 
         static float WidestLabel(float dpi, Font font)

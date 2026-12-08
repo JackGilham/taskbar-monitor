@@ -1,14 +1,17 @@
 # Android battery graphs
 
-Each Android phone connected to the PC over USB gets its own graph after the PC
-graphs. Up to five phones are shown, oldest connection on the left. A sixth
-phone is not shown until one of the five is disconnected; there is no overflow
-panel. The graphs appear on every enabled horizontal taskbar.
+Each Android phone connected to the PC over USB gets its own graph to the left
+of the PC graphs. Up to five phones are shown. The oldest connection sits next
+to the PC graphs, and newer ones stack further left. A sixth phone is not shown
+until one of the five is disconnected; there is no overflow panel. The graphs
+appear on every enabled horizontal taskbar.
 
 Each graph shows:
 
 - a 0–100 battery percentage history, one sample every 30 seconds, newest on the
-  right, with gaps where no reading was available;
+  right, with gaps where no reading was available. Like the PC graphs' plots,
+  it fills the graph: until there is a sample for every pixel column, each
+  sample is drawn wider;
 - the percentage and charge rate, for example `76%  +940 mA`;
 - the charging status, for example `Charging`;
 - the phone model, for example `Pixel 8 Pro`, shortened with an ellipsis if it
@@ -104,7 +107,8 @@ stops or restarts a running server.
 in a fixed unit and sign. It is the value Android's battery service last
 received from the battery hardware, so it can lag the live current by up to
 about a minute. The sysfs value is used when the `cmd` value is missing or
-invalid. Values above 20 A are rejected.
+invalid. Graphs are sized for a rate of up to four digits, so a value that
+would round to 10,000 mA or more is rejected.
 
 **WPD.** In File transfer and Photo transfer modes, the app reads the model,
 battery level and device type from the phone's WPD device object, opened
@@ -133,11 +137,14 @@ through WPD is read once to check its device type.
 ## Layout
 
 Graph width comes from the widest possible text at the current font and DPI,
-so it does not change as readings change. The whole control is limited to half
-the taskbar width, less the notification area when the control is on the right.
-Phone graphs that do not fit are dropped, newest first. The PC graphs are not
-affected. Phone graphs are not shown on vertical taskbars or in the Settings
-preview.
+such as `100%  −9999 mA`, so it does not change as readings change. Phone
+graphs take the left of the control. With the control on the right of the
+taskbar, the PC graphs stay where they are and phone graphs extend to the left;
+with it on the left, the PC graphs move right to make room. The whole control
+is limited to half the taskbar width, less the notification area when the
+control is on the right. Phone graphs that do not fit are dropped, newest first,
+so from the far left. The PC graphs are not affected. Phone graphs are not
+shown on vertical taskbars or in the Settings preview.
 
 ## Settings
 
@@ -196,8 +203,9 @@ and basic readings, File and Photo transfer classification, authorization
 delay, missing or unresponsive ADB and server start backoff, failing ADB reads,
 blocked and late reads, serial conflicts, boot ID continuity after a mode
 change, a same-serial replacement with and without an observed gap, ADB and WPD
-reads across a reconnect, discovery failures, history and expiry, graph sizing
-at 96 and 144 DPI, and settings. A loopback fake of the
+reads across a reconnect, discovery failures, history and expiry, the four-digit
+rate limit, graph sizing at 96 and 144 DPI, slot placement, the plot filling
+its graph, and settings. A loopback fake of the
 ADB server checks the client's protocol handling, including a server restart.
 
 On 7 December 2026, the checks passed alongside the strict Release build and the
