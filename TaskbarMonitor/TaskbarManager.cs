@@ -42,6 +42,7 @@ namespace TaskbarMonitor
         bool reconciling;
         bool disposed;
         Android.AndroidCollector androidCollector;
+        Controllers.ControllerCollector controllerCollector;
 
         public SystemWatcherControl MainControl
         {
@@ -90,6 +91,34 @@ namespace TaskbarMonitor
                 if (taskbar.TaskbarMonitorControl != null && !taskbar.TaskbarMonitorControl.IsDisposed)
                 {
                     taskbar.TaskbarMonitorControl.AttachAndroidCollector(collector);
+                }
+            }
+        }
+
+        /// <summary>Register once in the Windows 11 host. Never register Raw Input inside Explorer.</summary>
+        public void StartControllerMonitor()
+        {
+            if (controllerCollector == null)
+            {
+                controllerCollector = new Controllers.ControllerCollector();
+                controllerCollector.Updated += ControllerUpdated;
+                ConfigureController(Monitor.Options);
+            }
+        }
+
+        private void ConfigureController(Options options)
+        {
+            controllerCollector?.Configure(options.ControllerGraphEnabled, options.ControllerPassiveOnly);
+        }
+
+        private void ControllerUpdated()
+        {
+            foreach (Taskbar taskbar in TaskbarList)
+            {
+                SystemWatcherControl control = taskbar.TaskbarMonitorControl;
+                if (control != null && !control.IsDisposed)
+                {
+                    control.SetControllerSnapshot(controllerCollector.Snapshot);
                 }
             }
         }
@@ -357,6 +386,10 @@ namespace TaskbarMonitor
             {
                 taskbarMonitorControl.AttachAndroidCollector(androidCollector);
             }
+            if (controllerCollector?.Snapshot != null)
+            {
+                taskbarMonitorControl.SetControllerSnapshot(controllerCollector.Snapshot);
+            }
             taskbarMonitorControl.Name = "taskbarMonitorFor" + taskbarArea.Handle;
             // taskbarMonitorControl.Left = rect.Width - taskbarMonitorControl.Width - rectTray.Width;
 
@@ -380,6 +413,13 @@ namespace TaskbarMonitor
 
         public bool ApplyOptions(Options options)
         {
+            // The settings preview also updates Monitor.Options. Only Apply and OK change the reader.
+            ConfigureController(options);
+            if (TaskbarList.Count == 0)
+            {
+                // Explorer can be rebuilding its taskbars while the dialog is open.
+                Monitor.UpdateOptions(options);
+            }
             foreach (var taskbar in this.TaskbarList)
             {
                 taskbar.TaskbarMonitorControl.ApplyOptions(options);
@@ -510,6 +550,12 @@ namespace TaskbarMonitor
                 return;
             }
             timer.Stop();
+            if (controllerCollector != null)
+            {
+                controllerCollector.Updated -= ControllerUpdated;
+                controllerCollector.Dispose();
+                controllerCollector = null;
+            }
             RemoveControls();
             timer.Dispose();
             this.Monitor.OnOptionsUpdated -= Monitor_OnOptionsUpdated;

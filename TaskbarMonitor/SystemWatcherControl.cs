@@ -75,6 +75,9 @@ namespace TaskbarMonitor
         // Android battery graphs sit to the left of the stock graphs. The collector is process-wide; this
         // control only paints its published snapshots.
         Android.AndroidCollector androidCollector;
+        Controllers.ControllerSnapshot controllerSnapshot;
+        int controllerWidth;
+        int controllerSlotWidth;
         // Width the taskbar can give this control; negative means unknown, so no limit is applied.
         int availableWidth = -1;
         // Plot width for the current fonts and DPI; 0 means it must be measured again.
@@ -160,7 +163,18 @@ namespace TaskbarMonitor
             this.Invalidate();
         }
 
-        /// <summary>Limits the control's width; Android graphs that do not fit are not shown, newest first.</summary>
+        internal void SetControllerSnapshot(Controllers.ControllerSnapshot snapshot)
+        {
+            bool presenceChanged = (controllerSnapshot == null) != (snapshot == null);
+            controllerSnapshot = snapshot;
+            if (presenceChanged)
+            {
+                AdjustControlSize();
+            }
+            Invalidate();
+        }
+
+        /// <summary>Limits the control's width. Extra device graphs hide when they do not fit.</summary>
         public void SetAvailableWidth(int width)
         {
             int normalized = width < 0 ? -1 : width;
@@ -340,6 +354,7 @@ namespace TaskbarMonitor
             fontTitle = new Font(defaultTheme.TitleFont, defaultTheme.TitleSize, defaultTheme.TitleFontStyle);
             fontCounter = new Font(defaultTheme.CurrentValueFont, defaultTheme.CurrentValueSize, defaultTheme.CurrentValueFontStyle);
             androidPlotWidth = 0;
+            controllerWidth = 0;
 
             if (!PreviewMode)
             {
@@ -438,6 +453,21 @@ namespace TaskbarMonitor
                 androidSlotPlotWidth = plotWidth;
                 controlWidth += androidSlots * Android.AndroidGraphRenderer.SlotWidth(plotWidth);
             }
+            // Existing PC and phone graphs keep their places. The controller extends the left edge.
+            controllerSlotWidth = 0;
+            if (!VerticalTaskbarMode && controllerSnapshot != null && Options.ControllerGraphEnabled)
+            {
+                if (controllerWidth == 0 && IsHandleCreated && fontCounter != null && fontTitle != null)
+                {
+                    using (Graphics graphics = CreateGraphics())
+                    {
+                        graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.SingleBitPerPixelGridFit;
+                        controllerWidth = Controllers.ControllerGraph.MeasureWidth(graphics, fontCounter, fontTitle, Options.HistorySize);
+                    }
+                }
+                controllerSlotWidth = Controllers.ControllerGraph.FittingWidth(controllerWidth, controlWidth, availableWidth);
+                controlWidth += controllerSlotWidth;
+            }
 
             if (VerticalTaskbarMode && taskbarWidth < controlWidth)
             {
@@ -467,8 +497,7 @@ namespace TaskbarMonitor
         {
             var maximumHeight = VerticalTaskbarMode ? 30 : this.Height;
 
-            // Android graphs, if any, take the left of the control.
-            int graphPosition = AndroidGraphsWidth();
+            int graphPosition = controllerSlotWidth + AndroidGraphsWidth();
             int graphPositionY = 0;
 
 
@@ -672,6 +701,11 @@ namespace TaskbarMonitor
                 }
 
                 PaintAndroidGraphs(formGraphics, maximumHeight);
+                if (controllerSlotWidth > 0 && controllerSnapshot != null && !PreviewMode && !VerticalTaskbarMode)
+                {
+                    Controllers.ControllerGraph.Draw(formGraphics, controllerSlotWidth, maximumHeight, controllerSnapshot,
+                        defaultTheme, fontCounter, fontTitle, mouseOver);
+                }
             }
 
             AdjustControlSize();
@@ -691,7 +725,7 @@ namespace TaskbarMonitor
             // Oldest next to the stock graphs, newer phones further left.
             for (int i = 0; i < count; i++)
             {
-                int x = Android.AndroidGraphRenderer.SlotLeft(i, androidSlots, plotWidth);
+                int x = controllerSlotWidth + Android.AndroidGraphRenderer.SlotLeft(i, androidSlots, plotWidth);
                 Android.AndroidGraphRenderer.Draw(graphics, x, 0, plotWidth, height, phones[i], defaultTheme, fontCounter, fontTitle, mouseOver, mode);
             }
         }

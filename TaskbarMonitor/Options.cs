@@ -35,6 +35,12 @@ namespace TaskbarMonitor
         /// <summary>Show a battery graph for each USB-connected Android phone (Windows 11 app).</summary>
         public bool AndroidGraphsEnabled { get; set; } = true;
 
+        /// <summary>Show the Bluetooth 8BitDo battery graph in the Windows 11 host.</summary>
+        public bool ControllerGraphEnabled { get; set; } = true;
+
+        /// <summary>Listen for existing battery reports without sending device-info requests.</summary>
+        public bool ControllerPassiveOnly { get; set; }
+
         /// <summary>
         /// Optional full path to Platform-Tools adb.exe, used only to start an ADB server when none is
         /// running. Empty searches ANDROID_HOME, ANDROID_SDK_ROOT, the Android Studio SDK folder and PATH.
@@ -51,6 +57,8 @@ namespace TaskbarMonitor
             opt.ThemeType = this.ThemeType;
             opt.LibreHardwareMonitorUrl = this.LibreHardwareMonitorUrl;
             opt.AndroidGraphsEnabled = this.AndroidGraphsEnabled;
+            opt.ControllerGraphEnabled = this.ControllerGraphEnabled;
+            opt.ControllerPassiveOnly = this.ControllerPassiveOnly;
             opt.AdbPath = this.AdbPath;
             opt.AndroidGraphMode = this.AndroidGraphMode;
             if(opt.CounterOptions == null)
