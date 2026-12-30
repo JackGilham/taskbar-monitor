@@ -103,6 +103,10 @@
             this.label8 = new System.Windows.Forms.Label();
             this.groupBox1 = new System.Windows.Forms.GroupBox();
             this.groupBoxAndroid = new System.Windows.Forms.GroupBox();
+            this.groupBoxController = new System.Windows.Forms.GroupBox();
+            this.checkControllerGraph = new System.Windows.Forms.CheckBox();
+            this.checkControllerPassive = new System.Windows.Forms.CheckBox();
+            this.labelControllerHint = new System.Windows.Forms.Label();
             this.labelAndroidGraphModeHint = new System.Windows.Forms.Label();
             this.listAndroidGraphMode = new System.Windows.Forms.ComboBox();
             this.labelAndroidGraphMode = new System.Windows.Forms.Label();
@@ -153,6 +157,7 @@
             this.tabPage1.SuspendLayout();
             this.groupBox5.SuspendLayout();
             this.groupBoxAndroid.SuspendLayout();
+            this.groupBoxController.SuspendLayout();
             this.panelCustomTheme.SuspendLayout();
             this.groupBox1.SuspendLayout();
             ((System.ComponentModel.ISupportInitialize)(this.editPollTime)).BeginInit();
@@ -188,7 +193,7 @@
             // label4
             // 
             this.label4.AutoSize = true;
-            this.label4.Location = new System.Drawing.Point(18, 79);
+            this.label4.Location = new System.Drawing.Point(18, 60);
             this.label4.Margin = new System.Windows.Forms.Padding(2, 0, 2, 0);
             this.label4.Name = "label4";
             this.label4.Size = new System.Drawing.Size(114, 14);
@@ -702,6 +707,7 @@
             this.tabPage1.BackColor = System.Drawing.Color.Transparent;
             this.tabPage1.BackgroundImage = ((System.Drawing.Image)(resources.GetObject("tabPage1.BackgroundImage")));
             this.tabPage1.Controls.Add(this.groupBoxAndroid);
+            this.tabPage1.Controls.Add(this.groupBoxController);
             this.tabPage1.Controls.Add(this.groupBox5);
             this.tabPage1.Controls.Add(this.label8);
             this.tabPage1.Controls.Add(this.groupBox1);
@@ -719,7 +725,7 @@
             this.groupBox5.Controls.Add(this.listThemeType);
             this.groupBox5.Controls.Add(this.label35);
             this.groupBox5.Font = new System.Drawing.Font("Calibri", 9F, System.Drawing.FontStyle.Regular, System.Drawing.GraphicsUnit.Point, ((byte)(0)));
-            this.groupBox5.Location = new System.Drawing.Point(0, 195);
+            this.groupBox5.Location = new System.Drawing.Point(0, 135);
             this.groupBox5.Name = "groupBox5";
             this.groupBox5.Size = new System.Drawing.Size(590, 187);
             this.groupBox5.TabIndex = 12;
@@ -961,9 +967,9 @@
             this.groupBoxAndroid.Controls.Add(this.listAndroidGraphMode);
             this.groupBoxAndroid.Controls.Add(this.labelAndroidGraphMode);
             this.groupBoxAndroid.Font = new System.Drawing.Font("Calibri", 9F, System.Drawing.FontStyle.Regular, System.Drawing.GraphicsUnit.Point, ((byte)(0)));
-            this.groupBoxAndroid.Location = new System.Drawing.Point(0, 395);
+            this.groupBoxAndroid.Location = new System.Drawing.Point(0, 330);
             this.groupBoxAndroid.Name = "groupBoxAndroid";
-            this.groupBoxAndroid.Size = new System.Drawing.Size(590, 70);
+            this.groupBoxAndroid.Size = new System.Drawing.Size(290, 92);
             this.groupBoxAndroid.TabIndex = 13;
             this.groupBoxAndroid.TabStop = false;
             this.groupBoxAndroid.Text = "Android phones";
@@ -971,11 +977,11 @@
             // labelAndroidGraphModeHint
             //
             this.labelAndroidGraphModeHint.AutoSize = true;
-            this.labelAndroidGraphModeHint.Location = new System.Drawing.Point(299, 22);
+            this.labelAndroidGraphModeHint.Location = new System.Drawing.Point(14, 51);
             this.labelAndroidGraphModeHint.Name = "labelAndroidGraphModeHint";
             this.labelAndroidGraphModeHint.Size = new System.Drawing.Size(262, 28);
             this.labelAndroidGraphModeHint.TabIndex = 2;
-            this.labelAndroidGraphModeHint.Text = "Charge rate: full height is the largest charging or\r\ndischarging rate shown, whichever is happening now.";
+            this.labelAndroidGraphModeHint.Text = "The rate graph scales to the highest visible rate\r\nfor the current charging or discharging period.";
             //
             // listAndroidGraphMode
             //
@@ -984,7 +990,7 @@
             this.listAndroidGraphMode.Items.AddRange(new object[] {
             "Battery percentage",
             "Charge rate"});
-            this.listAndroidGraphMode.Location = new System.Drawing.Point(112, 26);
+            this.listAndroidGraphMode.Location = new System.Drawing.Point(112, 20);
             this.listAndroidGraphMode.Margin = new System.Windows.Forms.Padding(2);
             this.listAndroidGraphMode.Name = "listAndroidGraphMode";
             this.listAndroidGraphMode.Size = new System.Drawing.Size(150, 22);
@@ -994,12 +1000,50 @@
             // labelAndroidGraphMode
             //
             this.labelAndroidGraphMode.AutoSize = true;
-            this.labelAndroidGraphMode.Location = new System.Drawing.Point(14, 29);
+            this.labelAndroidGraphMode.Location = new System.Drawing.Point(14, 23);
             this.labelAndroidGraphMode.Name = "labelAndroidGraphMode";
             this.labelAndroidGraphMode.Size = new System.Drawing.Size(80, 14);
             this.labelAndroidGraphMode.TabIndex = 0;
             this.labelAndroidGraphMode.Text = "Graphs show:";
             // 
+            // groupBoxController
+            //
+            this.groupBoxController.Controls.Add(this.checkControllerGraph);
+            this.groupBoxController.Controls.Add(this.checkControllerPassive);
+            this.groupBoxController.Controls.Add(this.labelControllerHint);
+            this.groupBoxController.Location = new System.Drawing.Point(298, 330);
+            this.groupBoxController.Name = "groupBoxController";
+            this.groupBoxController.Size = new System.Drawing.Size(292, 92);
+            this.groupBoxController.TabIndex = 14;
+            this.groupBoxController.TabStop = false;
+            this.groupBoxController.Text = "8BitDo controller (Bluetooth)";
+            //
+            // checkControllerGraph
+            //
+            this.checkControllerGraph.AutoSize = true;
+            this.checkControllerGraph.Location = new System.Drawing.Point(14, 22);
+            this.checkControllerGraph.Name = "checkControllerGraph";
+            this.checkControllerGraph.TabIndex = 0;
+            this.checkControllerGraph.Text = "Show battery graph";
+            this.checkControllerGraph.CheckedChanged += new System.EventHandler(this.ControllerSettingsChanged);
+            //
+            // checkControllerPassive
+            //
+            this.checkControllerPassive.AutoSize = true;
+            this.checkControllerPassive.Location = new System.Drawing.Point(162, 22);
+            this.checkControllerPassive.Name = "checkControllerPassive";
+            this.checkControllerPassive.TabIndex = 1;
+            this.checkControllerPassive.Text = "Passive only";
+            this.checkControllerPassive.CheckedChanged += new System.EventHandler(this.ControllerSettingsChanged);
+            //
+            // labelControllerHint
+            //
+            this.labelControllerHint.AutoSize = true;
+            this.labelControllerHint.Location = new System.Drawing.Point(14, 51);
+            this.labelControllerHint.Name = "labelControllerHint";
+            this.labelControllerHint.TabIndex = 2;
+            this.labelControllerHint.Text = "Checks battery when idle. Passive mode sends\r\nno requests and may have no reading.";
+            //
             // label8
             // 
             this.label8.AutoSize = true;
@@ -1017,16 +1061,16 @@
             this.groupBox1.Controls.Add(this.label1);
             this.groupBox1.Controls.Add(this.editHistorySize);
             this.groupBox1.Controls.Add(this.label4);
-            this.groupBox1.Location = new System.Drawing.Point(6, 46);
+            this.groupBox1.Location = new System.Drawing.Point(6, 35);
             this.groupBox1.Name = "groupBox1";
-            this.groupBox1.Size = new System.Drawing.Size(576, 126);
+            this.groupBox1.Size = new System.Drawing.Size(576, 92);
             this.groupBox1.TabIndex = 5;
             this.groupBox1.TabStop = false;
             this.groupBox1.Text = " Global Settings ";
             // 
             // editPollTime
             // 
-            this.editPollTime.Location = new System.Drawing.Point(177, 72);
+            this.editPollTime.Location = new System.Drawing.Point(177, 57);
             this.editPollTime.Margin = new System.Windows.Forms.Padding(2);
             this.editPollTime.Maximum = new decimal(new int[] {
             5,
@@ -1463,6 +1507,8 @@
             this.groupBox5.PerformLayout();
             this.groupBoxAndroid.ResumeLayout(false);
             this.groupBoxAndroid.PerformLayout();
+            this.groupBoxController.ResumeLayout(false);
+            this.groupBoxController.PerformLayout();
             this.panelCustomTheme.ResumeLayout(false);
             this.panelCustomTheme.PerformLayout();
             this.groupBox1.ResumeLayout(false);
@@ -1576,6 +1622,10 @@
         private System.Windows.Forms.ComboBox listThemeType;
         private System.Windows.Forms.Label label35;
         private System.Windows.Forms.GroupBox groupBoxAndroid;
+        private System.Windows.Forms.GroupBox groupBoxController;
+        private System.Windows.Forms.CheckBox checkControllerGraph;
+        private System.Windows.Forms.CheckBox checkControllerPassive;
+        private System.Windows.Forms.Label labelControllerHint;
         private System.Windows.Forms.Label labelAndroidGraphMode;
         private System.Windows.Forms.ComboBox listAndroidGraphMode;
         private System.Windows.Forms.Label labelAndroidGraphModeHint;

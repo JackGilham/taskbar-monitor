@@ -71,6 +71,7 @@ namespace TaskbarMonitorWindows11
                 androidCollector = TaskbarMonitor.Android.AndroidCollector.CreateDefault(() => manager.Monitor.Options);
                 taskbarManager.AttachAndroidCollector(androidCollector);
                 androidCollector.Start();
+                taskbarManager.StartControllerMonitor();
                 taskbarManager.AddControlsToTaskbars();
 
                 AppDomain.CurrentDomain.ProcessExit += new EventHandler(CurrentDomain_ProcessExit);

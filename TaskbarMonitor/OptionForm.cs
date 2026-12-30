@@ -125,6 +125,10 @@ namespace TaskbarMonitor
             this.editPollTime.Value = this.Options.PollTime;
             this.listThemeType.Text = this.Options.ThemeType.ToString();
             this.listAndroidGraphMode.SelectedIndex = this.Options.AndroidGraphMode == Android.AndroidGraphMode.ChargeRate ? 1 : 0;
+            this.groupBoxController.Visible = BLL.WindowsInformation.IsWindows11();
+            this.checkControllerGraph.Checked = this.Options.ControllerGraphEnabled;
+            this.checkControllerPassive.Checked = this.Options.ControllerPassiveOnly;
+            this.checkControllerPassive.Enabled = this.checkControllerGraph.Checked;
             this.listCounters.DataSource = this.Options.CounterOptions.OrderBy(x => x.Value.Order).Select(x=> x.Key).ToList();
             var items = Enum.GetValues(typeof(CounterOptions.DisplayType)).OfType<CounterOptions.DisplayType>().ToList();
             if (BLL.WindowsInformation.IsWindows11())
@@ -175,6 +179,10 @@ namespace TaskbarMonitor
         {
             var previewOptions = new Options();
             this.Options.CopyTo(previewOptions);
+            // The preview shares the process monitor. Recreated taskbars must inherit the
+            // applied controller policy, even if this dialog is subsequently cancelled.
+            previewOptions.ControllerGraphEnabled = OriginalOptions.ControllerGraphEnabled;
+            previewOptions.ControllerPassiveOnly = OriginalOptions.ControllerPassiveOnly;
             /*
             for (int i = 0; i < previewOptions.CounterOptions.Keys.Count; i++)
             {
@@ -685,6 +693,17 @@ namespace TaskbarMonitor
             Options.ThemeType = (Options.ThemeList)Enum.Parse(typeof(Options.ThemeList), listThemeType.Text);
             UpdatePreview();
             UpdateThemeOptions();
+        }
+
+        private void ControllerSettingsChanged(object sender, EventArgs e)
+        {
+            if (initializing)
+            {
+                return;
+            }
+            Options.ControllerGraphEnabled = checkControllerGraph.Checked;
+            Options.ControllerPassiveOnly = checkControllerPassive.Checked;
+            checkControllerPassive.Enabled = checkControllerGraph.Checked;
         }
 
         private void listAndroidGraphMode_SelectedIndexChanged(object sender, EventArgs e)

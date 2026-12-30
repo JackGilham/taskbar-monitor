@@ -13,6 +13,11 @@ It also shows a battery graph for each Android phone connected over USB, up to
 five phones, with the model, percentage, charging status and charge rate. See
 [Android battery graphs](docs/android-battery-graphs.md).
 
+On Windows 11, the [8BitDo battery graph](docs/controller-battery.md) shows
+the approximate charge of a Bluetooth controller in Switch Pro mode. Select
+**Settings → General → 8BitDo controller (Bluetooth) → Passive only** to listen
+without sending any requests to the controller.
+
 DeskBand with monitoring charts (CPU and memory) for Windows
 
 This app shows some cool graphs displaying CPU and memory usage on the taskbar (as a Desk Band).

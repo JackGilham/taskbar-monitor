@@ -11,9 +11,7 @@ namespace TaskbarMonitor.Android
     public static class AndroidGraphRenderer
     {
         /// <summary>Gap after each graph, matching the stock graphs' HistorySize + 10 spacing.</summary>
-        public const int GraphGap = 10;
-        /// <summary>Width of the current-value bar drawn in the gap, as for the stock graphs.</summary>
-        const int BarWidth = 4;
+        public const int GraphGap = BatteryGraphRenderer.GraphGap;
 
         /// <summary>
         /// Plot width that fits every possible value and status line at the current fonts and DPI,
@@ -89,45 +87,14 @@ namespace TaskbarMonitor.Android
             // The current value's share of the plot height, drawn as a bar in the gap like the PC graphs.
             float? barFraction = mode == AndroidGraphMode.ChargeRate
                 ? DrawRateHistory(graphics, x, y, plotWidth, height, snapshot, theme)
-                : DrawPercentHistory(graphics, x, y, plotWidth, height, snapshot, theme);
-            if (barFraction.HasValue)
-            {
-                int barHeight = (int)Math.Round(Fraction(barFraction.Value) * height);
-                using (SolidBrush bar = new SolidBrush(theme.BarColor))
-                {
-                    graphics.FillRectangle(bar, new Rectangle(x + plotWidth, y + height - barHeight, BarWidth, barHeight));
-                }
-            }
-
-            string value = snapshot.ValueText;
-            string status = snapshot.StatusText;
-            string model = Fit(graphics, snapshot.Model, titleFont, plotWidth);
-
-            SizeF valueSize = graphics.MeasureString(value, valueFont);
-            SizeF statusSize = graphics.MeasureString(status, valueFont);
-            SizeF modelSize = graphics.MeasureString(model, titleFont);
-
-            float top = y;
-            float middle = y + height / 2f - statusSize.Height / 2f + 1;
-            float bottom = y + height - modelSize.Height + 1;
-
-            DrawCentered(graphics, value, valueFont, theme.TextColor, theme.TextShadowColor, x, plotWidth, top, valueSize, mouseOver);
-            DrawCentered(graphics, status, valueFont, theme.TextColor, theme.TextShadowColor, x, plotWidth, middle, statusSize, mouseOver);
-            DrawCentered(graphics, model, titleFont, theme.TitleColor, theme.TitleShadowColor, x, plotWidth, bottom, modelSize, mouseOver);
+                : BatteryGraphRenderer.DrawPercentHistory(graphics, x, y, plotWidth, height, snapshot.History, snapshot.Percent, theme);
+            BatteryGraphRenderer.DrawLabels(graphics, x, y, plotWidth, height, theme, valueFont, titleFont,
+                mouseOver, barFraction, snapshot.ValueText, snapshot.StatusText, snapshot.Model);
         }
 
-        /// <summary>Plots the percentage history and returns the current percentage's share of the height.</summary>
-        static float? DrawPercentHistory(Graphics graphics, int x, int y, int plotWidth, int height, AndroidDeviceSnapshot snapshot, GraphTheme theme)
+        public static string Fit(Graphics graphics, string text, Font font, int width)
         {
-            IReadOnlyList<float?> history = snapshot.History;
-            int count = Math.Min(history.Count, plotWidth);
-            int first = history.Count - count;
-            DrawColumns(graphics, theme, x, y, plotWidth, height, count, i =>
-            {
-                float? value = history[first + i];
-                return value.HasValue ? Clamp(value.Value) / 100f : (float?)null;
-            });
-            return snapshot.Percent.HasValue ? Clamp(snapshot.Percent.Value) / 100f : (float?)null;
+            return BatteryGraphRenderer.Fit(graphics, text, font, width);
         }
 
         /// <summary>
@@ -155,7 +122,7 @@ namespace TaskbarMonitor.Android
             {
                 return null;
             }
-            DrawColumns(graphics, theme, x, y, plotWidth, height, count, i =>
+            BatteryGraphRenderer.DrawColumns(graphics, theme, x, y, plotWidth, height, count, i =>
             {
                 int? rate = rates[first + i];
                 return rate.HasValue ? InRegime(rate, regime) / (float)scale : (float?)null;
@@ -188,101 +155,6 @@ namespace TaskbarMonitor.Android
                 return 0;
             }
             return Math.Abs((long)rate.Value);
-        }
-
-        /// <summary>
-        /// Fills one column per sample across the whole plot, oldest on the left, so the history fills the
-        /// graph's section as the PC graphs' plots do. Samples arrive only every 30 seconds, so while there
-        /// are fewer samples than pixel columns each sample is drawn wider. <paramref name="fraction"/> gives
-        /// each sample's share of the height; null marks a gap, left blank.
-        /// </summary>
-        static void DrawColumns(Graphics graphics, GraphTheme theme, int x, int y, int plotWidth, int height, int count, Func<int, float?> fraction)
-        {
-            if (count <= 0)
-            {
-                return;
-            }
-            using (SolidBrush fill = new SolidBrush(theme.getNthColor(2, 0)))
-            {
-                for (int i = 0; i < count; i++)
-                {
-                    float? value = fraction(i);
-                    if (!value.HasValue)
-                    {
-                        continue;
-                    }
-                    int left = x + i * plotWidth / count;
-                    int right = x + (i + 1) * plotWidth / count;
-                    int filled = (int)Math.Round(Fraction(value.Value) * height);
-                    if (filled > 0)
-                    {
-                        graphics.FillRectangle(fill, new Rectangle(left, y + height - filled, right - left, filled));
-                    }
-                }
-            }
-        }
-
-        static float Fraction(float value)
-        {
-            return Math.Max(0f, Math.Min(1f, value));
-        }
-
-        static void DrawCentered(Graphics graphics, string text, Font font, Color color, Color shadow, int x, int plotWidth, float top, SizeF size, bool mouseOver)
-        {
-            float left = x + plotWidth / 2f - size.Width / 2f;
-            if (mouseOver)
-            {
-                using (SolidBrush shadowBrush = new SolidBrush(shadow))
-                {
-                    graphics.DrawString(text, font, shadowBrush, new RectangleF(left + 1, top + 1, size.Width, size.Height));
-                }
-            }
-            using (SolidBrush brush = new SolidBrush(color))
-            {
-                graphics.DrawString(text, font, brush, new RectangleF(left, top, size.Width, size.Height));
-            }
-        }
-
-        /// <summary>Longest model text measured; anything longer could never fit a graph.</summary>
-        const int MaximumFitLength = 64;
-
-        /// <summary>
-        /// Shortens text with an ellipsis to fit the plot width. A binary search keeps the number of
-        /// measurements logarithmic, since this runs on every paint.
-        /// </summary>
-        public static string Fit(Graphics graphics, string text, Font font, int width)
-        {
-            if (string.IsNullOrEmpty(text))
-            {
-                return "";
-            }
-            if (text.Length <= MaximumFitLength && graphics.MeasureString(text, font).Width <= width)
-            {
-                return text;
-            }
-            string best = "…";
-            int low = 1;
-            int high = Math.Min(text.Length - 1, MaximumFitLength);
-            while (low <= high)
-            {
-                int length = (low + high) / 2;
-                string candidate = text.Substring(0, length).TrimEnd() + "…";
-                if (graphics.MeasureString(candidate, font).Width <= width)
-                {
-                    best = candidate;
-                    low = length + 1;
-                }
-                else
-                {
-                    high = length - 1;
-                }
-            }
-            return best;
-        }
-
-        static float Clamp(float percent)
-        {
-            return Math.Max(0f, Math.Min(100f, percent));
         }
     }
 }

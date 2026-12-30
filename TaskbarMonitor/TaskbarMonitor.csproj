@@ -68,6 +68,11 @@
     <Compile Include="Android\AndroidGraphRenderer.cs" />
     <Compile Include="Android\PortableDeviceProbe.cs" />
     <Compile Include="Android\UsbPhoneScanner.cs" />
+    <Compile Include="Controllers\ControllerCollector.cs" />
+    <Compile Include="Controllers\ControllerDevice.cs" />
+    <Compile Include="Controllers\ControllerGraph.cs" />
+    <Compile Include="Controllers\ControllerSession.cs" />
+    <Compile Include="BatteryGraphRenderer.cs" />
     <Compile Include="MonitorIdentity.cs" />
     <Compile Include="BLL\Win32.cs" />
     <Compile Include="BLL\Win32Api.cs" />
